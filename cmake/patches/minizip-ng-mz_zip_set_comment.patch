@@ -1,0 +1,13 @@
+diff --git a/mz_zip.c b/mz_zip.c
+index 854f9bb..6a72a4a 100644
+--- a/mz_zip.c
++++ b/mz_zip.c
+@@ -1571,7 +1571,7 @@ int32_t mz_zip_set_comment(void *handle, const char *comment) {
+     zip->comment = (char *)calloc(comment_size + 1, sizeof(char));
+     if (!zip->comment)
+         return MZ_MEM_ERROR;
+-    strncpy(zip->comment, comment, comment_size);
++    memcpy(zip->comment, comment, (size_t)comment_size + 1);
+     return MZ_OK;
+ }
+ 

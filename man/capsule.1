@@ -1,0 +1,114 @@
+.TH CAPSULE 1 "June 2026" "CERN" "User Commands"
+.SH NAME
+capsule \- Publish and serve Capsule-format software archives
+.SH SYNOPSIS
+.B capsule
+\fIcommand\fR [\fIarguments\fR]
+.SH DESCRIPTION
+.B capsule
+manages a catalog of software packages under a configured \fIsoftware-root\fR
+directory. It wraps \fBhpack\fR(1) to build archives in Capsule format and
+serves them over HTTP for on-demand access via \fBcapsulefs\fR(1).
+.PP
+Each published version is stored at
+\fIsoftware-root\fR/\fIproject\fR/\fIpackage\fR/\fIversion\fR/ with:
+.IP \(bu 3
+\fBnamespace.sqsh\fR \- SquashFS image of the directory tree and small files
+.IP \(bu 3
+\fBmanifest.json\fR \- Capsule metadata (\fBcapsule-hpack-v1\fR)
+.IP \(bu 3
+\fBpayloads/\fR \- ZIP volumes for large files (members keep their original paths)
+.PP
+Configuration is read from \fB$HOME/.config/cern-hpack\fR (same file as
+\fBrpack\fR(1)), containing a JSON \fBsoftware-root\fR key.
+.SH COMMANDS
+.TP
+.B config \fIsoftware-root\fR
+Write the configuration file with an absolute path to the catalog root.
+.TP
+.B config
+Print the configured \fIsoftware-root\fR.
+.TP
+.B ls [\fB-l\fR] [\fIproject\fR] [\fIpackage\fR]
+List projects, packages, or versions under \fIsoftware-root\fR.
+With \fB-l\fR, each version line includes payload compressed size and compression
+ratio from \fBmanifest.json\fR (same \fINx\fR figure as \fBhpack\fR(1) backup output).
+.TP
+.B delete \fIproject\fR [\fIpackage\fR [\fIversion\fR]]
+Remove a project, package (all versions), or a single version from
+\fIsoftware-root\fR.
+.TP
+.B rm
+Alias for \fBdelete\fR.
+.TP
+.B create \fIsrc\fR \fIproject\fR \fIpackage\fR \fIversion\fR [\fIoptions\fR]
+Build a new Capsule archive. \fIsrc\fR may be a directory, a \fBtar\fR/\fBrpm\fR
+file, or an \fBhttp(s)\fR URL. Options:
+.RS
+.TP
+\fB--min-size=\fIN\fR[\fBK\fR|\fBM\fR|\fBG\fR]
+Minimum file size to store in ZIP payloads (default: 256K).
+.TP
+\fB-d\fR, \fB--debug\fR
+Enable debug output from \fBhpack\fR(1) and verbose duplicate listing from \fBhdup\fR(1).
+.TP
+\fB--no-dedup\fR
+Skip the post-\fBhpack\fR(1) content deduplication step (\fBhdup --apply\fR).
+.RE
+.TP
+.B publish
+Alias for \fBcreate\fR.
+.TP
+.B server [\fIport\fR] [\fIoptions\fR]
+Start an HTTP server for the catalog (default port 8080). Options:
+.RS
+.TP
+\fB--cache-quota=\fIN\fR[\fBK\fR|\fBM\fR|\fBG\fR]
+Maximum on-disk cache size for served archives (default: 10G).
+.RE
+.TP
+.B serve
+Alias for \fBserver\fR.
+.TP
+.B cache status
+Show server cache usage.
+.TP
+.B cache clean \fB--all\fR
+Remove the entire server cache.
+.TP
+.B cache clean \fIproject\fR [\fIpackage\fR [\fIversion\fR]]
+Remove cache entries under a catalog prefix.
+.SH ENVIRONMENT
+.TP
+\fBRPACK_SERVER_CACHE\fR
+Override the server cache directory.
+.TP
+\fBHPACK_TMPDIR\fR
+Base directory for temporary files; server cache defaults to
+\fI$HPACK_TMPDIR/rpack-server\fR.
+.TP
+\fBRPACK_SERVER_CACHE_MAX\fR
+Default server cache quota in bytes.
+.SH EXAMPLES
+.TP
+Configure the catalog and publish a package:
+.B capsule
+config /data/software
+.br
+.B capsule
+create ./myapp myproj mypkg 1.0.0
+.TP
+Serve the catalog and mount with capsulefs:
+.B capsule
+server 8080
+.br
+.B capsulefs
+mount http://localhost:8080/myproj/mypkg/1.0.0 /mnt/mypkg
+.SH AUTHOR
+CERN
+.SH "SEE ALSO"
+.BR capsulefs (1),
+.BR rpack (1),
+.BR hpack (1),
+.BR hdup (1),
+.BR hfs (1)

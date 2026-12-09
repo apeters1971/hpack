@@ -1,0 +1,46 @@
+{
+  "enabled": true,
+  "log_file": "/var/log/hpackd.log",
+  "parallelism": 4,
+  "hpack_path": "/usr/bin/hpack",
+  "archive_target": "/backup",
+  "full_backup_interval": "7d",
+  "incremental_interval": "1d",
+  "remote": false,
+  "archive_prefix": "root://eos.example.org//eos/project/backups/",
+  "zip_prefix": "root://eos.example.org//eos/project/hpack/",
+  "storage_backend": "xrdcl",
+  "defaults": {
+    "remote": false,
+    "archive_target": "/backup",
+    "full_backup_interval": "7d",
+    "incremental_interval": "1d",
+    "archive_prefix": "root://eos.example.org//eos/project/backups/",
+    "zip_prefix": "root://eos.example.org//eos/project/hpack/",
+    "storage_backend": "xrdcl"
+  },
+  "paths": [
+    {
+      "source": "/cern/home/f/foo",
+      "full_backup_interval": "7d",
+      "incremental_interval": "12h"
+    },
+    {
+      "source": "/cern/home/"
+    },
+    {
+      "source": "/cern/home/*/"
+    },
+    {
+      "source": "/cern/home/f/foo",
+      "archive_target": "/backup",
+      "archive_prefix": "root://eos.example.org//eos/project/backups/cern/home/f/foo/",
+      "remote": true,
+      "zip_prefix": "root://eos.example.org//eos/project/hpack/",
+      "storage_backend": "xrdcl",
+      "volume_size": "4G",
+      "min_size": 1048576,
+      "zstd_level": 6
+    }
+  ]
+}

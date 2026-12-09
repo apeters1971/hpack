@@ -1,0 +1,56 @@
+.TH HUNPACK 1 "March 2024" "CERN" "User Commands"
+.SH NAME
+hunpack \- Extract files from a hpack backup archive
+.SH SYNOPSIS
+.B hunpack
+\fI<archive_prefix>\fR \fI<archive_name>\fR \fI<target_dir>\fR [\fIoptions\fR]
+.br
+.B hunpack
+\fI<archive_prefix>\fR \fI<archive_name>\fR \fB-l\fR|\fB-li\fR
+.SH DESCRIPTION
+.B hunpack
+extracts files from a hpack backup archive, which consists of a SquashFS image and a ZIP archive.
+It restores the original directory structure and file contents.
+.PP
+The archive is located at \fIarchive_prefix\fR/\fIarchive_name\fR/.
+.SH OPTIONS
+.TP
+\fB--remote\fR
+Fetch SquashFS and metadata from a remote \fIarchive_prefix\fR (\fBs3://\fR or \fBroot://\fR).
+Required when \fIarchive_prefix\fR is a remote URI.
+.TP
+\fB--zip-prefix=\fIRI\fR
+ZIP volume prefix (default: \fIarchive_prefix\fR or \fIzip_prefix\fR from \fIarchive.json\fR).
+.TP
+\fB--authz=\fITOKEN\fR
+Append \fB?authz=\fITOKEN\fR to each \fBroot://\fR or \fBxrd://\fR URL when a remote
+ZIP volume is opened (\fB&authz=\fITOKEN\fR when the URL already has a query string).
+.TP
+\fB--zip-base-prefix=\fIRI\fR
+ZIP prefix for the \fB--base\fR archive in incremental restore.
+.TP
+\fB--base\fR \fI<prefix>\fR \fI<name>\fR
+Full backup archive to use when restoring an incremental backup.
+If omitted, hunpack reads \fIreference_archive\fR from the incremental archive's archive.json.
+.TP
+\fB--min-size=\fIN\fR
+Minimum file size in bytes to restore from the ZIP archive. Smaller files
+are kept from the SquashFS image. When omitted, \fImin_size_bytes\fR is read
+from \fIarchive.json\fR if present.
+.TP
+\fB-h\fR, \fB--help\fR
+Show help message
+.SH EXAMPLES
+.TP
+Extract a backup:
+.B hunpack
+/backup/ myarchive /restore/data/
+.TP
+Restore an incremental backup:
+.B hunpack
+/backup/ incr /restore/data/ --base /backup/ full
+.SH AUTHOR
+CERN
+.SH "SEE ALSO"
+.BR hpack (1),
+.BR hmount (1)

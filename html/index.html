@@ -1,0 +1,2434 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CERN HPACK — Documentation</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="layout">
+    <nav class="sidebar">
+      <a class="logo-link" href="#overview">
+        <img src="hpack.png" alt="HPACK logo" class="logo-img">
+      </a>
+      <div class="logo">CERN HPACK</div>
+      <div class="subtitle">Backup toolkit documentation</div>
+      <ul>
+        <li><a href="#overview">Overview</a></li>
+        <li><a href="#format">Archive format</a></li>
+        <li><a href="#tape">Tape-friendly design</a></li>
+        <li><a href="#features">Features</a></li>
+        <li><a href="#building">Building</a></li>
+        <li><a href="#backends">Storage backends</a></li>
+        <li><a href="#hybrid-storage">Local metadata, remote bulk</a></li>
+        <li><a href="#xrdcl-tape-staging">XRootD tape staging</a></li>
+        <li><a href="#xroot-source-mode">XRootD source mode</a></li>
+        <li><a href="#s3-object-mode">S3 object mode</a></li>
+      </ul>
+      <div class="nav-group">Tools</div>
+      <ul>
+        <li><a href="#hpack">hpack</a></li>
+        <li><a href="#hdup">hdup</a></li>
+        <li><a href="#hunpack">hunpack</a></li>
+        <li><a href="#hmount">hmount</a></li>
+        <li><a href="#hfs">hfs</a></li>
+        <li><a href="#hmerge">hmerge</a></li>
+        <li><a href="#hpackd">hpackd</a></li>
+        <li><a href="#hpackctl">hpackctl</a></li>
+        <li><a href="#hcrypt">hcrypt</a></li>
+        <li><a href="#rpack">rpack</a></li>
+        <li><a href="#capsule">capsule / capsulefs</a></li>
+        <li><a href="#capsule-format">Capsule format reference</a></li>
+      </ul>
+      <div class="nav-group">More</div>
+      <ul>
+        <li><a href="#workflows">Example workflows</a></li>
+        <li><a href="#restic-backup">Backing up Restic repos</a></li>
+        <li><a href="#restic-rest-server">Restic rest-server + HPACK</a></li>
+        <li><a href="#restic-dematerialize">De-materialize Restic data/ to tape</a></li>
+        <li><a href="#restic">Comparison with Restic</a></li>
+        <li><a href="#license">License</a></li>
+      </ul>
+    </nav>
+
+    <main>
+      <header class="hero">
+        <div class="hero-brand">
+          <img src="hpack.png" alt="HPACK logo" class="hero-logo">
+          <div>
+            <h1>CERN HPACK</h1>
+            <p class="hero-tagline">Backup toolkit for directory trees and S3 object prefixes</p>
+          </div>
+        </div>
+        <p>
+          A backup toolkit for large directory trees and S3 object prefixes, designed for
+          scientific computing environments. HPACK splits each snapshot into a compact
+          SquashFS image and Zstandard-compressed ZIP payload volumes — a layout that is
+          simple to catalog, copy, and restore, including from sequential media such as LTO tape.
+        </p>
+        <div class="badge-row">
+          <span class="badge">SquashFS + ZIP</span>
+          <span class="badge">Incremental backups</span>
+          <span class="badge">Post-backup dedup</span>
+          <span class="badge">POSIX · XRootD · S3</span>
+          <span class="badge">S3 object mode</span>
+          <span class="badge">Tape-friendly</span>
+          <span class="badge">Capsule format</span>
+        </div>
+      </header>
+
+      <!-- Overview -->
+      <section id="overview">
+        <h2>Overview</h2>
+        <p>
+          CERN HPACK backs up a filesystem tree by separating <em>structure</em> from
+          <em>bulk data</em>. Directory layout, metadata, symlinks, device nodes, and
+          small file payloads live in a single read-only SquashFS image
+          (<code>archive.sqsh</code>). Files at or above a configurable size threshold
+          are stored as Zstandard-compressed members in one or more ZIP volumes
+          (<code>archive.zip</code> or <code>archive.N.zip</code>).
+        </p>
+        <p>
+          Each backup is a self-contained directory. There is no central repository
+          database spanning snapshots — you can copy an entire archive to tape, object
+          storage, or another site as a small set of large files plus lightweight metadata.
+        </p>
+
+        <div class="card-grid">
+          <div class="card">
+            <h3>Create</h3>
+            <p><code>hpack</code> scans a source tree (or an <code>s3://</code> prefix in object mode), builds the dual-store archive, and optionally records statistics in <code>archive.json</code>.</p>
+          </div>
+          <div class="card">
+            <h3>Restore</h3>
+            <p><code>hunpack</code> reconstructs files from SquashFS and ZIP — or uploads ZIP members back to <code>s3://</code> for object-mode archives.</p>
+          </div>
+          <div class="card">
+            <h3>Inspect</h3>
+            <p><code>hmount</code> mounts SquashFS read-only for browsing and diffs. <code>hfs</code> adds on-demand ZIP extraction so large files are readable without a full restore.</p>
+          </div>
+          <div class="card">
+            <h3>Optimize</h3>
+            <p><code>hdup</code> measures duplicate content and optionally rewrites the archive in place with hard links and ZIP entry removal.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Archive format -->
+      <section id="format">
+        <h2>Archive format</h2>
+        <p>
+          An HPACK archive lives at <code>&lt;archive_prefix&gt;/&lt;archive_name&gt;/</code>.
+          The archive name must not contain <code>/</code>.
+        </p>
+
+        <h3>Directory layout</h3>
+        <pre class="file-tree">/backup/myarchive/
+├── archive.sqsh          # SquashFS: tree, metadata, small payloads, sparse placeholders
+├── archive.zip           # Single ZIP volume (when --volume-size is not set)
+├── archive.0.zip         # First volume (when --volume-size is set)
+├── archive.1.zip         # Additional volumes …
+├── archive.zip.manifest  # Volume list and size limit (multi-volume archives)
+├── archive.json          # Statistics and settings (min_size_bytes, zip_prefix, …)
+├── archive.log           # Operation log (no progress bars)
+└── archive.deleted       # Deleted paths (incremental backups only)</pre>
+
+        <h3>Dual-store model</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Store</th>
+              <th>Contents</th>
+              <th>Compression</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>SquashFS</strong> (<code>archive.sqsh</code>)</td>
+              <td>Directory hierarchy, permissions, timestamps, symlinks, special files; inline payloads for files below <code>min_size_bytes</code>; sparse placeholders for larger files</td>
+              <td>SquashFS internal compression (xz/lzo/zstd depending on build flags)</td>
+            </tr>
+            <tr>
+              <td><strong>ZIP</strong> (<code>archive.zip</code> volumes)</td>
+              <td>Payload bytes for files at or above <code>min_size_bytes</code></td>
+              <td>Zstandard per member (level configurable with <code>--zstd-level</code>)</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <p>
+          The split keeps the directory tree in one contiguous, mountable image while
+          bulk data is stored in sequentially readable ZIP members. Metadata in
+          <code>archive.json</code> records parameters such as <code>min_size_bytes</code>
+          and an optional separate <code>zip_prefix</code> when ZIP volumes are stored
+          elsewhere. Object-mode archives (S3 source or restore) also set
+          <code>"source_type": "s3"</code> and <code>"object_mode": true</code>; see
+          <a href="#s3-object-mode">S3 object mode</a>.
+        </p>
+
+        <h3>S3 object mode layout</h3>
+        <p>
+          In object mode the SquashFS image holds only directory layout and sparse
+          placeholders; every object payload lives in ZIP. Incremental backups and
+          deletion tracking are not used.
+        </p>
+
+        <h3>Incremental backups</h3>
+        <p>
+          Incremental snapshots reference a prior archive with <code>--ref &lt;prefix&gt; &lt;name&gt;</code>.
+          Only changed content is written; deleted paths are listed in
+          <code>archive.deleted</code>. Restore uses <code>hunpack --base</code> (or the
+          reference recorded in <code>archive.json</code>) to apply the incremental on
+          top of the full backup.
+        </p>
+
+        <h3>Capsule layout (optional)</h3>
+        <p>
+          With <code>hpack --capsule</code>, or when publishing via <code>capsule create</code>,
+          the same dual-store model uses Capsule artifact names and a manifest:
+        </p>
+        <pre class="file-tree">/backup/myarchive/
+├── namespace.sqsh          # SquashFS tree (was archive.sqsh)
+├── manifest.json           # format: capsule-hpack-v1
+├── payloads/
+│   ├── payload-0001.zip    # ZIP volumes (was archive.zip)
+│   └── payloads.manifest   # multi-volume list when split
+└── archive.log             # operation log</pre>
+        <p>
+          ZIP members still use the original file paths inside each payload volume — not
+          content-addressed hash names. Tools such as <code>hunpack</code>, <code>hfs</code>,
+          and <code>rpack mount</code> detect either layout automatically. See
+          <a href="#capsule-format">Capsule format reference</a> and
+          <a href="#capsule">capsule / capsulefs</a> for the full specification and tools.
+        </p>
+      </section>
+
+      <!-- Tape-friendly -->
+      <section id="tape">
+        <h2>Tape-friendly design</h2>
+
+        <div class="highlight tape">
+          <strong>Why HPACK suits LTO and other sequential media.</strong>
+          Each snapshot is a bounded set of large, sequentially readable files — not a
+          cloud of millions of small content-addressed blobs scattered across a repository tree.
+        </div>
+
+        <p>
+          Traditional deduplicating backup tools (including Restic) optimize for disk and
+          object storage: they shard data into many small packs indexed by hash. That layout
+          excels at random access and cross-snapshot deduplication, but it is awkward on tape
+          where seeks are expensive and cataloging millions of tiny objects is impractical.
+        </p>
+
+        <h3>Properties that help on tape</h3>
+        <ul>
+          <li>
+            <strong>Fixed, enumerable files per snapshot</strong> — typically
+            <code>archive.sqsh</code>, one or a few <code>archive.N.zip</code> volumes,
+            plus small text metadata. A tape operator knows exactly what to write.
+          </li>
+          <li>
+            <strong>Volume sizing for media capacity</strong> — <code>--volume-size=10G</code>
+            (or <code>512M</code>, <code>1T</code>, etc.) splits ZIP data into files that
+            fit LTO cartridge sizes. The manifest lists volumes in order.
+          </li>
+          <li>
+            <strong>Sequential read patterns</strong> — SquashFS is one compressed stream;
+            ZIP restore reads members in archive order. No repository-wide index walk across
+            hash directories.
+          </li>
+          <li>
+            <strong>Self-contained snapshots</strong> — copy <code>/backup/myarchive/</code>
+            to tape as a unit. Restore later by copying the directory back and running
+            <code>hunpack</code>; no special repository initialization step.
+            When the archive lives on tape-backed EOS, see
+            <a href="#xrdcl-tape-staging">XRootD tape staging</a> for automatic recall before restore.
+          </li>
+          <li>
+            <strong>Independent generations</strong> — full and incremental archives are
+            separate directories. You can offsite only new snapshots without re-reading an
+            entire deduplication pool.
+          </li>
+          <li>
+            <strong>Human-readable sidecar metadata</strong> — <code>archive.json</code>,
+            <code>archive.log</code>, and <code>archive.deleted</code> are plain text suitable
+            for quick catalog review without mounting the image.
+          </li>
+        </ul>
+
+        <h3>Recommended tape workflow</h3>
+        <pre><code># Create a backup with tape-sized ZIP volumes
+hpack /data/project/ /staging/ project-20250615 --volume-size=10G -j
+
+# Optional: measure and apply deduplication before offsite copy
+hdup /staging/ project-20250615
+hdup /staging/ project-20250615 --apply
+
+# Write the entire archive directory to LTO (example with tar)
+tar cvf /dev/nst0 -C /staging project-20250615
+
+# Restore from tape: extract directory, then unpack
+tar xvf /dev/nst0 -C /restore/
+hunpack /restore/ project-20250615 /recovered/data/</code></pre>
+      </section>
+
+      <!-- Features -->
+      <section id="features">
+        <h2>Features</h2>
+        <ul>
+          <li>Dual-store backups: SquashFS structure + ZSTD-compressed ZIP payloads</li>
+          <li>Configurable inline threshold (<code>--min-size</code>) and ZIP volume splitting (<code>--volume-size</code>)</li>
+          <li>Incremental backups with reference archives and deletion tracking</li>
+          <li>Post-backup content deduplication with <code>hdup</code> (measure and apply)</li>
+          <li>Read-only SquashFS mount and archive comparison with <code>hmount</code></li>
+          <li>Full read-only FUSE mount with on-demand ZIP reads via <code>hfs</code></li>
+          <li>Scan exclusions: suffix lists, regex patterns, and <code>.nobackup</code> directory markers</li>
+          <li>Merge full + incremental into a new full backup with <code>hmerge</code></li>
+          <li>Scheduled backup agent <code>hpackd</code> with JSON config and systemd timer</li>
+          <li>Web controller <code>hpackctl</code> for intervals, paths, Enable / Backup Now / Disable, progress, and size histograms</li>
+          <li>LUKS-encrypted backup images with optional zstd compression (<code>hcrypt</code>)</li>
+          <li>Software catalog server and remote FUSE mount for packaged HPACK releases (<code>rpack</code>)</li>
+          <li>Capsule-format software publishing and HTTP FUSE mount (<code>capsule</code>, <code>capsulefs</code>)</li>
+          <li>Storage backends: local POSIX, XRootD (<code>root://</code>), Amazon S3-compatible (<code>s3://</code>)</li>
+          <li>XRootD tape staging: automatic prepare and wait when <code>root://</code> files are offline</li>
+          <li>S3 object mode: backup and restore S3 bucket prefixes without POSIX semantics</li>
+          <li>Separate ZIP prefix for hybrid local metadata + remote bulk storage</li>
+          <li>Detailed statistics and timing in <code>archive.json</code></li>
+          <li>Preserves symlinks, special files, timestamps; optional extended attributes (<code>--xattrs</code>)</li>
+        </ul>
+      </section>
+
+      <!-- Building -->
+      <section id="building">
+        <h2>Building and prerequisites</h2>
+
+        <h3>Prerequisites</h3>
+        <ul>
+          <li>OpenSSL 3.0</li>
+          <li>zstd, libzip, SQLite3</li>
+          <li>squashfs-tools (<code>mksquashfs</code>, <code>unsquashfs</code>)</li>
+          <li>squashfs-tools-ng submodule — required for direct SquashFS mode and <code>hdup --apply</code></li>
+          <li>Go (optional, for <code>hcryptfs</code> / FUSE mount helper)</li>
+          <li>FUSE3 development headers (for <code>hfs</code>, <code>rpack mount</code>, and <code>capsulefs</code>)</li>
+          <li>libzip (for <code>rpack</code> ZIP-on-demand reads in the HTTP FUSE client)</li>
+        </ul>
+
+        <h3>Build from source</h3>
+        <pre><code>git submodule update --init third_party/squashfs-tools-ng
+mkdir build && cd build
+cmake ..
+make
+sudo make install</code></pre>
+
+        <h4>Common CMake options</h4>
+        <table>
+          <thead>
+            <tr><th>Option</th><th>Description</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>-DBUILD_TESTING=OFF</code></td><td>Skip GTest-based test suite</td></tr>
+            <tr><td><code>-DBUILD_HCRYPTFS=ON</code></td><td>Build gocryptfs-based hcryptfs helper</td></tr>
+            <tr><td><code>-DENABLE_XRDCL_ZIP_IO=OFF</code></td><td>Disable XRootD backend</td></tr>
+            <tr><td><code>-DENABLE_S3_STORAGE=OFF</code></td><td>Disable S3 backend</td></tr>
+            <tr><td><code>-DXRDCL_ROOT=/path</code></td><td>Custom XRootD installation path</td></tr>
+          </tbody>
+        </table>
+
+        <p>
+          Tests require root privileges (filesystem mount). Run with <code>sudo make test</code>
+          from the build directory. Build an RPM with <code>make rpm</code> from the project root.
+        </p>
+      </section>
+
+      <!-- Storage backends -->
+      <section id="backends">
+        <h2>Storage backends</h2>
+        <p>
+          The backend is selected from <code>archive_prefix</code> (or overridden with
+          <code>--storage-backend=posix|xrdcl|s3|auto</code> on <code>hpack</code>,
+          <code>hunpack</code>, <code>hmerge</code>, and <code>hdup</code>).
+        </p>
+
+        <table>
+          <thead>
+            <tr><th>Prefix example</th><th>Backend</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>/backup/</code></td><td>POSIX (local filesystem)</td></tr>
+            <tr><td><code>root://eos.example.org//eos/project/backup/</code></td><td>XRootD</td></tr>
+            <tr><td><code>s3://my-bucket/backups/</code></td><td>S3 (AWS SigV4 via libcurl)</td></tr>
+          </tbody>
+        </table>
+
+        <p>
+          For remote URIs (<code>s3://</code>, <code>root://</code>), pass <code>--remote</code>
+          so SquashFS and metadata are staged locally and synced when the operation completes.
+          Use <code>--remote=URI</code> when metadata and ZIP live on remote storage but you keep a
+          local <code>archive_prefix</code> path as a label (common with hybrid layouts).
+          ZIP volumes are always read and written through the selected backend directly.
+          See <a href="#xrdcl-tape-staging">XRootD tape staging</a> when archives live on
+          tape-backed EOS or similar storage.
+        </p>
+        <p>
+          Use <code>--zip-prefix=URI</code> to store ZIP volumes under a different prefix while
+          keeping SquashFS and metadata on <code>archive_prefix</code>. The ZIP prefix is saved
+          in <code>archive.json</code> for automatic discovery during restore. See
+          <a href="#hybrid-storage">Local SquashFS, remote bulk storage</a> for a full walkthrough,
+          or <a href="#s3-object-mode">S3 object mode</a> when backing up bucket prefixes directly.
+        </p>
+
+        <h4>S3 environment variables</h4>
+        <p>
+          <code>AWS_ACCESS_KEY_ID</code>, <code>AWS_SECRET_ACCESS_KEY</code>,
+          <code>AWS_REGION</code> (or <code>AWS_DEFAULT_REGION</code>),
+          optional <code>AWS_ENDPOINT_URL</code> for MinIO and other S3-compatible stores,
+          and <code>AWS_S3_FORCE_PATH_STYLE=1</code> when required.
+        </p>
+      </section>
+
+      <!-- XRootD tape staging -->
+      <section id="xrdcl-tape-staging">
+        <h2>XRootD tape staging</h2>
+        <p>
+          HPACK archives stored on tape-backed XRootD (EOS, Castor-style deployments, etc.) may
+          not be immediately readable: the server reports an <strong>Offline</strong> flag on
+          <code>Stat</code> until the file is recalled from tape. HPACK handles this automatically
+          — no manual <code>xrdfs prepare</code> step is required before restore or mount.
+        </p>
+
+        <h3>What happens on read</h3>
+        <ol>
+          <li><strong>Stat</strong> the <code>root://</code> path via the XRootD client</li>
+          <li>If <strong>Offline</strong> is set, send a <strong>prepare (stage)</strong> request</li>
+          <li>Poll <strong>Stat</strong> until the Offline flag clears</li>
+          <li>Print elapsed wait time at regular intervals, then proceed with the read</li>
+        </ol>
+        <p>
+          Online files skip steps 2–3 and open immediately. Each file is prepared on its own
+          (<code>archive.sqsh</code>, <code>archive.zip</code>, <code>archive.N.zip</code>, …).
+        </p>
+
+        <h3>When it applies</h3>
+        <ul>
+          <li><code>hunpack --remote</code> or <code>--remote=URI</code> fetching <code>archive.sqsh</code> from <code>root://</code></li>
+          <li><code>--zip-prefix=root://…</code> reading ZIP volumes from EOS while metadata is local</li>
+          <li><code>hmount</code>, <code>hfs</code>, <code>hdup --remote</code>, and <code>hmerge</code> on remote prefixes</li>
+        </ul>
+
+        <h3>Example</h3>
+        <pre><code>hunpack root://eos.example.org//eos/project/ myarchive /restore/data/ --remote</code></pre>
+        <pre><code>File is offline (tape): root://eos.example.org//eos/project/myarchive/archive.sqsh
+Requesting prepare (stage)...
+Waiting for tape staging... elapsed 0m 15s
+Waiting for tape staging... elapsed 0m 30s
+File is online after waiting 1m 05s.</code></pre>
+
+        <h3>Tuning</h3>
+        <table>
+          <thead>
+            <tr><th>Environment variable</th><th>Default</th><th>Description</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>HPACK_XRDCL_PREPARE_POLL_SEC</code></td>
+              <td>5</td>
+              <td>Seconds between Stat polls while waiting for recall</td>
+            </tr>
+            <tr>
+              <td><code>HPACK_XRDCL_PREPARE_REPORT_SEC</code></td>
+              <td>10</td>
+              <td>Seconds between progress messages on stdout</td>
+            </tr>
+          </tbody>
+        </table>
+        <p>
+          Build with XRootD client support (<code>-DENABLE_XRDCL_ZIP_IO=ON</code>). There is no
+          client-side timeout — recall duration depends on the storage system and tape library.
+        </p>
+      </section>
+
+      <!-- Hybrid local + remote storage -->
+      <section id="hybrid-storage">
+        <h2>Local SquashFS, remote bulk storage</h2>
+        <p>
+          HPACK’s dual-store design maps naturally to a <strong>hybrid layout</strong>: keep
+          compact metadata and the SquashFS image on a local or shared POSIX filesystem (NFS,
+          AFS, EOS user space, …), while storing large ZIP payload volumes on remote object
+          or file storage (S3, XRootD/EOS). This is often the most practical setup at sites
+          where users already have a shared home or project area but bulk data belongs in
+          object storage.
+        </p>
+
+        <div class="highlight">
+          <strong>Why split?</strong>
+          SquashFS images are typically much smaller than the ZIP payload total. Keeping
+          <code>archive.sqsh</code>, <code>archive.json</code>, and logs on a shared filesystem
+          makes browsing, mounting, and incremental comparisons fast — while multi-gigabyte ZIP
+          volumes stream directly to S3 or XRootD without filling the shared quota.
+        </div>
+
+        <h3>What lives where</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Component</th>
+              <th>Location</th>
+              <th>Typical size</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>archive.sqsh</code></td>
+              <td>Local / shared <code>archive_prefix</code></td>
+              <td>Small to moderate (tree + inlined small files)</td>
+            </tr>
+            <tr>
+              <td><code>archive.json</code>, <code>archive.log</code>, <code>archive.deleted</code></td>
+              <td>Local / shared <code>archive_prefix</code></td>
+              <td>Kilobytes to megabytes</td>
+            </tr>
+            <tr>
+              <td><code>archive.zip</code> or <code>archive.N.zip</code></td>
+              <td>Remote <code>--zip-prefix</code> (S3 or XRootD)</td>
+              <td>Large (bulk of backup size)</td>
+            </tr>
+            <tr>
+              <td><code>archive.zip.manifest</code></td>
+              <td>Remote <code>--zip-prefix</code> (with multi-volume archives)</td>
+              <td>Small text file</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h3>Example layout</h3>
+        <p>
+          After backing up with a local prefix and remote ZIP prefix, the archive is split
+          across two storage systems but behaves as one logical snapshot:
+        </p>
+        <pre class="file-tree"># Local shared filesystem (archive_prefix)
+/afs/cern.ch/user/me/backup/myarchive/
+├── archive.sqsh
+├── archive.json          # includes "zip_prefix": "s3://my-bucket/hpack/"
+├── archive.log
+└── archive.deleted       # incremental only
+
+# Remote S3 (zip_prefix + archive_name)
+s3://my-bucket/hpack/myarchive/
+├── archive.0.zip
+├── archive.1.zip
+└── archive.zip.manifest</pre>
+
+        <p>
+          The same pattern works with XRootD/EOS instead of S3 — replace the remote prefix
+          with e.g. <code>root://eos.example.org//eos/project/hpack/</code>.
+        </p>
+
+        <h3>Creating a hybrid archive</h3>
+        <pre><code># Metadata on shared AFS/NFS; bulk on S3
+hpack /data/experiment/ /afs/cern.ch/user/me/backup/ run-2025 \
+  --zip-prefix=s3://my-bucket/hpack/ \
+  --volume-size=5G -j
+
+# Metadata local; bulk on EOS via XRootD
+hpack /data/experiment/ /local/backup/ run-2025 \
+  --zip-prefix=root://eos.example.org//eos/project/hpack/ \
+  --volume-size=10G -j</code></pre>
+
+        <p>
+          <code>archive_prefix</code> stays a normal POSIX path — no <code>--remote</code>
+          is needed for SquashFS and metadata, because they are written directly to the
+          shared filesystem. ZIP volumes are streamed to the remote backend selected from
+          <code>--zip-prefix</code>. The remote URI is recorded in <code>archive.json</code>
+          as <code>zip_prefix</code> so restore tools find the bulk data automatically.
+        </p>
+
+        <h3>Restore, mount, and maintenance</h3>
+        <p>
+          Tools read <code>zip_prefix</code> from <code>archive.json</code> when you do not
+          pass <code>--zip-prefix</code> explicitly. Point them at the local metadata path
+          only:
+        </p>
+        <pre><code># Restore — ZIP volumes fetched from S3 automatically
+hunpack /afs/cern.ch/user/me/backup/ myarchive /restored/data/
+
+# Browse SquashFS tree (large files are sparse placeholders)
+hmount /afs/cern.ch/user/me/backup/ myarchive /mnt/backup/
+
+# Read large files on demand from remote ZIP
+hfs /afs/cern.ch/user/me/backup/ myarchive /mnt/data/
+
+# Deduplication — SquashFS local, ZIP hashing reads remote volumes
+hdup /afs/cern.ch/user/me/backup/ myarchive
+hdup /afs/cern.ch/user/me/backup/ myarchive --apply
+
+# Merge — override ZIP prefix if all archives share the same remote layout
+hmerge /local/ full /local/ incr /local/ merged \
+  --zip-prefix=s3://my-bucket/hpack/ -f</code></pre>
+
+        <p>
+          Override the recorded prefix with <code>--zip-prefix=URI</code> on
+          <code>hunpack</code>, <code>hmount</code>, <code>hfs</code>, <code>hdup</code>, or <code>hmerge</code>
+          when bulk data moved to a different bucket or EOS path.
+        </p>
+
+        <h3>S3 credentials and networking</h3>
+        <p>
+          Remote ZIP I/O uses the same S3 environment variables as a fully remote archive
+          (see <a href="#backends">Storage backends</a>). Only the machine running
+          <code>hpack</code> / <code>hunpack</code> needs outbound access to S3 or XRootD;
+          other users can still list and mount archives from the shared filesystem if they
+          have read access to <code>archive.sqsh</code> and credentials for the remote bulk
+          store when full restore is required.
+        </p>
+
+        <h3>When to use <code>--remote</code> instead</h3>
+        <p>
+          Use <code>--remote</code> when <em>both</em> SquashFS and metadata should live on
+          S3 or XRootD (<code>archive_prefix</code> is a remote URI). HPACK then stages
+          <code>archive.sqsh</code> locally during the run and uploads it at the end. The
+          hybrid model described here is preferable when you want metadata permanently on a
+          shared POSIX filesystem and only bulk payloads remote — faster mounts, simpler
+          directory listings, and no upload step for the SquashFS image after each backup.
+        </p>
+      </section>
+
+      <!-- XRootD source mode -->
+      <section id="xroot-source-mode">
+        <h2>XRootD source mode</h2>
+        <p>
+          When the source is a <code>root://</code> or <code>xrd://</code> directory URL,
+          <code>hpack</code> lists the remote tree via the XRootD client, streams file payloads
+          into ZIP volumes (or inlines small/non-matching files into SquashFS), and builds a
+          standard HPACK archive. Only directory structure and regular file content are preserved
+          — ownership, permissions, extended attributes, symlinks, and special files are not.
+        </p>
+
+        <h3>Backup from XRootD</h3>
+        <pre><code>hpack root://eos.example.org//eos/project/data/ /backup/ myarchive
+hpack root://eos.example.org//eos/project/data/ /backup/ myarchive --zip-pattern='^large/'
+hpack root://eos.example.org//eos/project/data/ root://eos.example.org//eos/hpack/ myarchive --remote</code></pre>
+        <p>
+          Offline files on tape-backed storage are staged automatically before read (see
+          <a href="#xrdcl-tape-staging">XRootD tape staging</a>). <code>archive.json</code>
+          records <code>"source_type": "xrootd"</code>. Restore with normal
+          <code>hunpack</code> to a local directory.
+        </p>
+        <ul>
+          <li>Incremental backups (<code>--ref</code>) are not supported</li>
+          <li><code>--xattrs</code> is ignored</li>
+          <li><code>--min-size</code> and <code>--zip-pattern</code> apply as for local trees</li>
+        </ul>
+      </section>
+
+      <!-- S3 object mode -->
+      <section id="s3-object-mode">
+        <h2>S3 object mode</h2>
+        <p>
+          When the source or destination is an <code>s3://</code> URI, HPACK runs in
+          <strong>object mode</strong>: it backs up or restores S3 object keys only — no POSIX
+          permissions, extended attributes, or symlinks. This is suited to bucket snapshots,
+          migration between buckets, and archival of object stores where filesystem semantics
+          are not required.
+        </p>
+
+        <h3>Backup from S3</h3>
+        <pre><code>hpack s3://my-bucket/data/ /backup/ myarchive
+hpack s3://my-bucket/data/ s3://archive-bucket/hpack/ myarchive --remote
+hpack s3://my-bucket/data/ /backup/ myarchive --zip-prefix=s3://bulk-bucket/hpack/</code></pre>
+        <p>
+          <code>hpack</code> lists all objects under the source prefix recursively, streams
+          each payload into ZSTD-compressed ZIP volumes, and builds a minimal SquashFS tree
+          of sparse placeholders (directory layout only). <code>archive.json</code> records
+          <code>"source_type": "s3"</code> and <code>"object_mode": true</code>.
+        </p>
+        <ul>
+          <li>Incremental backups (<code>--ref</code>) are not supported in object mode</li>
+          <li><code>--xattrs</code> and <code>--min-size</code> are ignored (all payloads go to ZIP)</li>
+          <li>Hybrid layout works: local metadata with <code>--zip-prefix=s3://…</code></li>
+        </ul>
+
+        <h3>Restore to S3</h3>
+        <pre><code>hunpack /backup/ myarchive s3://my-bucket/restored/
+hunpack /backup/ myarchive s3://my-bucket/restored/ --zip-prefix=s3://bulk-bucket/hpack/</code></pre>
+        <p>
+          For object-mode archives, <code>hunpack</code> skips <code>unsquashfs</code> and
+          uploads each ZIP member back to the destination prefix. Existing objects at the
+          same keys are overwritten. Selective extraction (<code>-e</code>) and incremental
+          restore (<code>--base</code>) are not supported.
+        </p>
+
+        <h3>Credentials and build</h3>
+        <p>
+          Uses the same AWS environment variables as other S3 backends
+          (<code>AWS_ACCESS_KEY_ID</code>, <code>AWS_SECRET_ACCESS_KEY</code>,
+          <code>AWS_REGION</code> or <code>AWS_DEFAULT_REGION</code>,
+          optional <code>AWS_ENDPOINT_URL</code> for MinIO,
+          <code>AWS_S3_FORCE_PATH_STYLE=1</code> when required).
+          Build with S3 support enabled (<code>-DENABLE_S3_STORAGE=ON</code>, libcurl required).
+        </p>
+
+        <h3>Not supported in object mode</h3>
+        <ul>
+          <li><code>hmount</code>, <code>hmerge</code>, and <code>hdup</code> on object-mode archives (POSIX tree semantics required)</li>
+          <li>Incremental backup (<code>--ref</code>) or restore (<code>--base</code>)</li>
+        </ul>
+      </section>
+
+      <!-- hpack -->
+      <section id="hpack">
+        <h2>Tools</h2>
+
+        <div class="tool-header">
+          <h3 id="hpack-tool">hpack</h3>
+          <span class="tool-cmd">Backup creation</span>
+        </div>
+        <p>Creates a compressed backup of a directory tree with progress reporting and statistics. When <code>source_dir</code> is an <code>s3://</code> URI, see <a href="#s3-object-mode">S3 object mode</a>. When it is a <code>root://</code> tree, see <a href="#xroot-source-mode">XRootD source mode</a>.</p>
+
+        <pre><code>hpack &lt;source_dir&gt; &lt;archive_prefix&gt; &lt;archive_name&gt; [options]
+hpack s3://my-bucket/data/ &lt;archive_prefix&gt; &lt;archive_name&gt; [options]
+hpack root://eos.example.org//eos/project/data/ &lt;archive_prefix&gt; &lt;archive_name&gt; [options]</code></pre>
+
+        <h4>Arguments</h4>
+        <ul>
+          <li><code>source_dir</code> — local directory tree, <code>s3://bucket/prefix/</code> (object mode), or <code>root://host//path/</code> (XRootD tree)</li>
+          <li><code>archive_prefix</code> — parent path or URI for the archive (e.g. <code>/backup/</code>)</li>
+          <li><code>archive_name</code> — snapshot name without slashes (e.g. <code>myarchive</code>)</li>
+        </ul>
+
+        <h4>Options</h4>
+        <ul class="option-list">
+          <li><code>-n, --dry-run</code> — scan source only; print file size histogram (no archive)</li>
+          <li><code>--ref &lt;prefix&gt; &lt;name&gt;</code> — incremental backup against a reference archive</li>
+          <li><code>--min-size=N</code> — inline files smaller than N bytes in SquashFS (default: sparse placeholder for large files)</li>
+          <li><code>--zip-pattern=REGEX</code> — select the ZIP/SquashFS split by path: files whose relative path matches REGEX go to ZIP, everything else is inlined into SquashFS (disables <code>--min-size</code>; recorded as <code>zip_pattern</code> in <code>archive.json</code>). Works for directory, package (<code>tar</code>/<code>rpm</code>) and S3 object sources; in S3 object mode the non-matching objects are inlined into SquashFS and restored from there by <code>hunpack</code></li>
+          <li><code>--volume-size=N</code> — split ZIP into volumes (e.g. <code>10G</code>, <code>512M</code>)</li>
+          <li><code>--zstd-level=N</code> — Zstandard level 1–22 (default: 3)</li>
+          <li><code>--remote</code> — stage SquashFS/metadata locally, sync to remote prefix</li>
+          <li><code>--remote=URI</code> — remote archive at URI with local <code>archive_prefix</code> label</li>
+          <li><code>--zip-prefix=URI</code> — store ZIP volumes under a separate prefix</li>
+          <li><code>--exclude-suffix=SUFFIX[,…]</code> — skip files whose names end with suffix (repeatable)</li>
+          <li><code>--exclude-pattern=REGEX</code> — skip files matching relative path (repeatable, extended regex)</li>
+          <li><code>--storage-backend=NAME</code> — <code>posix</code>, <code>xrdcl</code>, <code>s3</code>, or <code>auto</code></li>
+          <li><code>--xattrs</code> — preserve extended attributes</li>
+          <li><code>-f, --force</code> — overwrite existing archive directory</li>
+          <li><code>-j, --json</code> — write detailed statistics to <code>archive.json</code> (or <code>manifest.json</code> in Capsule layout)</li>
+          <li><code>--capsule</code> — write Capsule layout (<code>namespace.sqsh</code>, <code>manifest.json</code>, <code>payloads/</code>); see <a href="#capsule-format">Capsule format reference</a> and <a href="#capsule">capsule / capsulefs</a></li>
+          <li><code>-d, --debug</code> — verbose symlink and internal diagnostics</li>
+          <li><code>-s, --silent</code> — errors only</li>
+          <li><code>--keep-sparse</code> — retain temporary sparse tree (debug)</li>
+          <li><code>-h, --help</code> — show help</li>
+        </ul>
+
+        <p>
+          Directories containing a <code>.nobackup</code> marker are skipped entirely during scan
+          (and in <code>--dry-run</code>). Exclusions apply to files, symlinks, and special files;
+          use <code>.nobackup</code> to omit whole subtrees such as cache directories.
+        </p>
+
+        <h4>Examples</h4>
+        <pre><code># Dry run: file size histogram (1K, 4K, 64K, … buckets)
+hpack /home/user/data/ --dry-run
+hpack /home/user/data/ --dry-run --min-size=4096
+
+# Full backup
+hpack /home/user/data/ /backup/ myarchive
+
+# Incremental backup
+hpack /home/user/data/ /backup/ myarchive --ref /backup/ previous
+
+# Tape-sized volumes with JSON statistics
+hpack /data/large/ /tape-staging/ snap01 --volume-size=10G -j
+
+# Remote EOS with local staging
+hpack /home/user/data/ root://eos.example.org//eos/project/ myarchive --remote
+
+# Local metadata, ZIP on remote storage
+hpack /home/user/data/ /backup/ myarchive --zip-prefix=root://eos.example.org//eos/project/
+
+# Local prefix label, remote metadata + ZIP
+hpack /local/staging/ myarchive --remote=root://eos.example.org//eos/project/backups/
+
+# Exclude build artifacts; skip .nobackup trees
+hpack /home/user/data/ /backup/ myarchive \
+  --exclude-suffix=.o,.tmp --exclude-pattern='.*/\.git/.*'
+
+# Path-based ZIP/SquashFS split: only data/ packs go to ZIP, rest inlined
+hpack /srv/restic/repo/ /backup/ myarchive --zip-pattern='^data/'
+
+# S3 object snapshot (see S3 object mode)
+hpack s3://my-bucket/data/ /backup/ myarchive</code></pre>
+      </section>
+
+      <!-- hdup -->
+      <section id="hdup">
+        <div class="tool-header">
+          <h3>hdup</h3>
+          <span class="tool-cmd">Deduplication analysis and apply</span>
+        </div>
+        <p>
+          Analyzes an existing archive for duplicate file content (XXHash64 fingerprints),
+          reports reclaimable space, and optionally rewrites the archive in place.
+          By default the tool is <strong>measure-only</strong>.
+        </p>
+
+        <table>
+          <thead>
+            <tr><th>Store</th><th><code>--apply</code> action</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>SquashFS</td>
+              <td>Replace duplicate payload paths with hard links to the canonical path</td>
+            </tr>
+            <tr>
+              <td>ZIP</td>
+              <td>Remove duplicate entries without recompression (canonical entry kept)</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <pre><code>hdup &lt;archive_prefix&gt; &lt;archive_name&gt; [options]</code></pre>
+
+        <h4>Options</h4>
+        <ul class="option-list">
+          <li><code>--min-size=N</code> — override threshold for <em>measurement only</em> (apply uses <code>archive.json</code>)</li>
+          <li><code>-j, --jobs=N</code> — parallel ZIP hashing workers (default: CPU count)</li>
+          <li><code>-v, --verbose</code> — list duplicate paths and canonical targets</li>
+          <li><code>--apply</code> — rewrite archive in place</li>
+          <li><code>--remote</code> — fetch <code>archive.sqsh</code> locally for remote archives</li>
+          <li><code>--storage-backend=NAME</code> — backend override</li>
+          <li><code>-h, --help</code> — show help</li>
+        </ul>
+
+        <h4>Examples</h4>
+        <pre><code>hdup /backup/ myarchive --min-size=4096
+hdup /backup/ myarchive -v
+hdup /backup/ myarchive --apply
+hdup root://eos.example.org//eos/project/ myarchive --remote --apply</code></pre>
+
+        <p>
+          Measure mode prints per-store duplicate counts, reclaimable size, and percentage of
+          total scanned content. Exit code <code>1</code> recommends deduplication when
+          reclaimable volume is ≥ 10% of scanned archive content.
+        </p>
+      </section>
+
+      <!-- hunpack -->
+      <section id="hunpack">
+        <div class="tool-header">
+          <h3>hunpack</h3>
+          <span class="tool-cmd">Backup restoration</span>
+        </div>
+        <p>Restores files from SquashFS and ZIP, preserving attributes and structure. For S3 object-mode archives, use an <code>s3://</code> target — see <a href="#s3-object-mode">S3 object mode</a>.</p>
+
+        <pre><code>hunpack &lt;archive_prefix&gt; &lt;archive_name&gt; &lt;target_dir&gt; [options]
+hunpack &lt;archive_prefix&gt; &lt;archive_name&gt; s3://bucket/prefix/ [options]
+hunpack &lt;archive_prefix&gt; &lt;archive_name&gt; -l|-li</code></pre>
+
+        <h4>Arguments</h4>
+        <ul>
+          <li><code>archive_prefix</code> — path or URI where the archive is stored</li>
+          <li><code>archive_name</code> — snapshot name without slashes</li>
+          <li><code>target_dir</code> — restore destination directory, or <code>s3://bucket/prefix/</code> for object mode</li>
+        </ul>
+
+        <h4>Options</h4>
+        <ul class="option-list">
+          <li><code>--base &lt;prefix&gt; &lt;name&gt;</code> — full backup for incremental restore</li>
+          <li><code>--min-size=N</code> — override ZIP threshold (smaller files from SquashFS)</li>
+          <li><code>--remote</code> — fetch SquashFS/metadata from remote prefix</li>
+          <li><code>--remote=URI</code> — fetch from remote URI when <code>archive_prefix</code> is local</li>
+          <li><code>--zip-prefix=URI</code> — ZIP volume location override</li>
+          <li><code>--zip-base-prefix=URI</code> — ZIP prefix for <code>--base</code> archive</li>
+          <li><code>-e EXTRACT_FILE</code> — selective extraction (regex patterns supported)</li>
+          <li><code>-l</code> — list SquashFS contents</li>
+          <li><code>-li</code> — list with inode details</li>
+          <li><code>-f, --force</code> — extract into existing target directory</li>
+          <li><code>-s, --silent</code> — errors only</li>
+          <li><code>-h, --help</code> — show help</li>
+        </ul>
+
+        <h4>Examples</h4>
+        <pre><code>hunpack /backup/ myarchive /restored/data/ --min-size=4096
+hunpack /backup/ myarchive s3://my-bucket/restored/
+hunpack /backup/ myarchive -l
+hunpack /backup/ incr /restored/data/ --base /backup/ full
+hunpack root://eos.example.org//eos/project/ myarchive /restored/data/ --remote
+hunpack /local/staging/ myarchive /restored/data/ --remote=root://eos.example.org//eos/project/</code></pre>
+      </section>
+
+      <!-- hmount -->
+      <section id="hmount">
+        <div class="tool-header">
+          <h3>hmount</h3>
+          <span class="tool-cmd">Read-only mount and comparison</span>
+        </div>
+        <p>Mounts the SquashFS image read-only for browsing or compares it against a directory or another archive. Large files appear as sparse placeholders; use <a href="#hfs">hfs</a> to read ZIP payloads on demand.</p>
+
+        <pre><code>hmount &lt;archive_prefix&gt; &lt;archive_name&gt; &lt;mount_point&gt; [options]
+hmount &lt;archive_prefix&gt; &lt;archive_name&gt; --diff DIR
+hmount -u &lt;mount_point&gt;</code></pre>
+
+        <h4>Options</h4>
+        <ul class="option-list">
+          <li><code>-u, --unmount</code> — unmount a previous mount</li>
+          <li><code>--remote</code> — fetch <code>archive.sqsh</code> from remote storage</li>
+          <li><code>--remote=URI</code> — fetch from remote URI when <code>archive_prefix</code> is local</li>
+          <li><code>--zip-prefix=URI</code> — ZIP volume prefix (archive existence checks)</li>
+          <li><code>--diff DIR</code> — compare mounted tree with a live directory</li>
+          <li><code>--diff-archive &lt;prefix&gt; &lt;name&gt;</code> — compare with another archive</li>
+          <li><code>-h, --help</code> — show help</li>
+        </ul>
+
+        <h4>Examples</h4>
+        <pre><code>hmount /backup/ myarchive /mnt/backup/
+hmount /local/staging/ myarchive /mnt/backup/ --remote=root://eos.example.org//eos/project/
+hmount -u /mnt/backup/
+hmount /backup/ myarchive --diff /old/data/
+hmount /backup/ v1 /mnt/a/ --diff-archive /backup/ v2</code></pre>
+      </section>
+
+      <!-- hfs -->
+      <section id="hfs">
+        <div class="tool-header">
+          <h3>hfs</h3>
+          <span class="tool-cmd">Full read-only mount (SquashFS + ZIP)</span>
+        </div>
+        <p>
+          FUSE mount that serves small files from SquashFS and extracts large files from ZIP
+          volumes on demand into a temporary staging directory. Use when you need read access
+          to bulk data without running <code>hunpack</code>.
+        </p>
+
+        <pre><code>hfs &lt;archive_prefix&gt; &lt;archive_name&gt; &lt;mountpoint&gt; [options]</code></pre>
+
+        <h4>Options</h4>
+        <ul class="option-list">
+          <li><code>--remote</code> — fetch SquashFS and metadata from remote storage</li>
+          <li><code>--remote=URI</code> — same as <code>hpack --remote=URI</code></li>
+          <li><code>--zip-prefix=URI</code> — ZIP volume prefix override</li>
+          <li><code>--min-size=N</code> — threshold for ZIP vs SquashFS (default: <code>archive.json</code>)</li>
+          <li><code>-h, --help</code> — show help</li>
+        </ul>
+
+        <h4>Examples</h4>
+        <pre><code>hfs /backup/ myarchive /mnt/data/
+hfs /local/staging/ myarchive /mnt/data/ --remote=root://eos.example.org//eos/project/</code></pre>
+
+        <p>Requires FUSE3 at build time. Runs in the foreground until interrupted (no <code>-u</code> unmount helper).</p>
+      </section>
+
+      <!-- hmerge -->
+      <section id="hmerge">
+        <div class="tool-header">
+          <h3>hmerge</h3>
+          <span class="tool-cmd">Merge backups</span>
+        </div>
+        <p>Combines a full backup and an incremental into a new standalone full archive.</p>
+
+        <pre><code>hmerge &lt;base_prefix&gt; &lt;base_name&gt; &lt;incr_prefix&gt; &lt;incr_name&gt; &lt;output_prefix&gt; &lt;output_name&gt; [options]</code></pre>
+
+        <h4>Options</h4>
+        <ul class="option-list">
+          <li><code>--remote</code> — stage SquashFS/metadata locally for remote URIs</li>
+          <li><code>--zip-prefix=URI</code> — ZIP prefix for base, incremental, and output</li>
+          <li><code>--storage-backend=NAME</code> — backend override</li>
+          <li><code>-f, --force</code> — overwrite existing output directory</li>
+          <li><code>-h, --help</code> — show help</li>
+        </ul>
+
+        <pre><code>hmerge /backup/ full /backup/ incr /backup/ merged -f</code></pre>
+      </section>
+
+      <!-- hpackd -->
+      <section id="hpackd">
+        <div class="tool-header">
+          <h3>hpackd</h3>
+          <span class="tool-cmd">Backup agent</span>
+        </div>
+        <p>
+          <code>hpackd</code> is a systemd-friendly backup agent. It reads
+          <code>/etc/hpackd.conf</code> (JSON), discovers local POSIX source directories,
+          decides when each path needs a full or incremental backup, and runs
+          <code>hpack</code> with configurable parallelism. State for each source is stored in
+          <code>.hpackd.json</code> in the source tree.
+        </p>
+
+        <pre><code>hpackd -c /etc/hpackd.conf
+hpackd -n
+systemctl enable --now hpackd.timer</code></pre>
+
+        <h4>Source discovery</h4>
+        <ul>
+          <li><code>/cern/home/f/foo</code> — backup that directory</li>
+          <li><code>/cern/home/</code> — backup each direct child directory</li>
+          <li><code>/cern/home/*/</code> — expand with <code>ls -d</code> and backup matches</li>
+        </ul>
+
+        <h4>Archive layout</h4>
+        <p>
+          Archives mirror the source hierarchy under <code>archive_target</code>, with a
+          human-readable timestamp as the archive name:
+        </p>
+        <pre><code>/cern/home/f/foo  →  /backup/cern/home/f/foo/2025-06-18_14-30-00/</code></pre>
+
+        <h4>Configuration</h4>
+        <p>
+          Global settings include <code>log_file</code> (default
+          <code>/var/log/hpackd.log</code>), <code>parallelism</code>,
+          <code>archive_target</code>, <code>full_backup_interval</code>,
+          <code>incremental_interval</code>, and a <code>paths</code> array of per-source
+          overrides. Remote archive options (<code>remote</code>, <code>archive_prefix</code>,
+          <code>zip_prefix</code>, <code>storage_backend</code>) are passed through to
+          <code>hpack</code> when set.
+        </p>
+        <p>A minimal local configuration might look like this:</p>
+        <pre><code>{
+  "archive_target": "/backup",
+  "full_backup_interval": "7d",
+  "incremental_interval": "1d",
+  "paths": [
+    { "source": "/cern/home/f/foo" }
+  ]
+}</code></pre>
+        <p>
+          Example configuration files live under <code>config/</code> in the source tree
+          (installed to <code>share/doc/cern-hpack/</code>):
+        </p>
+        <ul>
+          <li><code>hpackd.conf.example</code> — full reference with all supported keys</li>
+          <li><code>hpackd.conf.local.example</code> — minimal local POSIX backup</li>
+          <li><code>hpackd.conf.multi-user.example</code> — fixed path, trailing slash, and wildcard discovery</li>
+          <li><code>hpackd.conf.remote-eos.example</code> — remote EOS/XRootD archive with <code>zip_prefix</code></li>
+          <li><code>hpackd.conf.s3.example</code> — remote S3 archive with <code>storage_backend</code></li>
+          <li><code>hpackd.conf.tuning.example</code> — per-source <code>volume_size</code>, <code>min_size</code>, and <code>zstd_level</code></li>
+        </ul>
+        <p>See also <code>man hpackd(1)</code> after installation.</p>
+
+        <h4>systemd</h4>
+        <p>
+          Install <code>hpackd.service</code> and <code>hpackd.timer</code> from
+          <code>share/systemd/system/</code> (or copy from the source tree). The timer runs
+          the agent hourly by default; adjust <code>OnCalendar</code> as needed.
+        </p>
+      </section>
+
+      <!-- hpackctl -->
+      <section id="hpackctl">
+        <div class="tool-header">
+          <h3>hpackctl</h3>
+          <span class="tool-cmd">Backup controller UI</span>
+        </div>
+        <p>
+          <code>hpackctl</code> is a Go HTTP controller for <code>hpackd</code>.
+          Open it in a browser to set full and incremental intervals, choose source
+          paths and the archive store, then use <strong>Enable</strong>,
+          <strong>Backup Now</strong>, and <strong>Disable</strong>. The dashboard
+          also shows live job progress, on-disk backup size histograms, store disk
+          usage, resolved sources, and the agent log.
+        </p>
+        <pre><code>hpackctl -c /etc/hpackd.conf -l :8088
+systemctl enable --now hpackctl.service</code></pre>
+        <p>
+          The controller reads and writes the same JSON file as <code>hpackd</code>.
+          Enable/Disable toggle the top-level <code>enabled</code> flag and, when
+          <code>systemctl</code> is present, <code>hpackd.timer</code>.
+          Backup Now runs <code>hpackd --force</code>, optionally restricted to one
+          source with <code>--source</code>.
+        </p>
+        <p>See also <code>man hpackctl(1)</code>.</p>
+      </section>
+
+      <!-- hcrypt -->
+      <section id="hcrypt">
+        <div class="tool-header">
+          <h3>hcrypt</h3>
+          <span class="tool-cmd">Encrypted filesystem images</span>
+        </div>
+        <p>
+          Manages LUKS-encrypted backup images with optional zstd compression. This is a
+          separate path from the SquashFS/ZIP archive format — useful for encrypting an
+          entire archive directory or other data at rest.
+        </p>
+
+        <pre><code>hcrypt image &lt;archive-dir&gt; &lt;image-path&gt; [--zstd] [--key-file &lt;file&gt;] [--mount &lt;dir&gt;]
+hcrypt mount &lt;image-path&gt; &lt;mount-point&gt; [--key-file &lt;file&gt;]
+hcrypt umount &lt;image-path&gt; &lt;mount-point&gt;</code></pre>
+
+        <p>
+          Default key file: <code>/etc/hcrypt.key</code>. Compressed <code>.zst</code> images
+          are decompressed automatically on mount and cleaned up on unmount.
+        </p>
+      </section>
+
+      <!-- rpack -->
+      <section id="rpack">
+        <div class="tool-header">
+          <h3>rpack</h3>
+          <span class="tool-cmd">Software catalog and HTTP distribution</span>
+        </div>
+        <p>
+          <code>rpack</code> layers a <strong>software release catalog</strong> on top of HPACK.
+          Each published version is a normal HPACK archive (<code>archive.sqsh</code>,
+          <code>archive.zip</code>, <code>archive.json</code>, …) stored under a configured
+          <em>software root</em>. You can browse that tree over HTTP, publish new releases with
+          <code>rpack create</code> (which runs <code>hpack</code>), and mount a remote catalog
+          read-only via FUSE — similar to <a href="#hfs">hfs</a>, but the archive data is fetched
+          from a <code>rpack server</code> instead of a local path.
+        </p>
+
+        <h4>Software root layout</h4>
+        <p>
+          Configure an absolute path once with <code>rpack config</code>. Packages are organized as
+          <code>&lt;project&gt;/&lt;package&gt;/&lt;version&gt;/</code>, where each
+          <code>&lt;version&gt;</code> directory is one HPACK snapshot:
+        </p>
+        <pre class="file-tree">/software/                          ← software-root (from ~/.config/cern-hpack)
+└── myproject/
+    └── myapp/
+        ├── 1.0.0/
+        │   ├── archive.sqsh
+        │   ├── archive.zip
+        │   └── archive.json
+        └── 1.1.0/
+            ├── archive.sqsh
+            ├── archive.zip
+            └── archive.json</pre>
+
+        <p>
+          Project, package, and version names must not contain <code>/</code>, <code>\</code>,
+          or <code>..</code>.
+        </p>
+
+        <h4>Configuration</h4>
+        <p>
+          Settings live in <code>~/.config/cern-hpack</code> as JSON with a single key:
+        </p>
+        <pre><code>{
+  "software-root": "/software"
+}</code></pre>
+        <pre><code>rpack config /software          # write config
+rpack config                    # show current software-root</code></pre>
+
+        <h4>Commands</h4>
+        <pre><code>rpack config &lt;software-root&gt;
+rpack ls [&lt;project&gt;] [&lt;package&gt;]
+rpack create &lt;src-tree&gt; &lt;project-name&gt; &lt;package-name&gt; &lt;package-version&gt; [--capsule]
+rpack server [port]
+rpack mount &lt;server-url&gt; &lt;local-mount-path&gt;
+rpack umount &lt;local-mount-path&gt;</code></pre>
+
+        <table>
+          <thead>
+            <tr><th>Command</th><th>Description</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>config</code></td>
+              <td>Set or display the absolute software-root path</td>
+            </tr>
+            <tr>
+              <td><code>ls</code></td>
+              <td>List projects, packages, and version directories under the software root</td>
+            </tr>
+            <tr>
+              <td><code>create</code></td>
+              <td>Run <code>hpack</code> to snapshot <code>src-tree</code> into
+                <code>software-root/project/package/version/</code>. Pass <code>--capsule</code>
+                for Capsule layout, or use <a href="#capsule"><code>capsule</code></a> which
+                always publishes in that format.</td>
+            </tr>
+            <tr>
+              <td><code>server [port]</code></td>
+              <td>Serve the software root over HTTP (default port <code>8080</code>).
+                Directory paths return HTML listings; files are served as downloads.
+                WebDAV <code>PROPFIND</code> is supported for directory discovery.</td>
+            </tr>
+            <tr>
+              <td><code>mount</code></td>
+              <td>Read-only FUSE mount of a remote <code>rpack server</code> URL
+                (e.g. <code>http://host:8080</code>). Runs in the foreground until interrupted.</td>
+            </tr>
+            <tr>
+              <td><code>umount</code></td>
+              <td>Unmount a previous <code>rpack mount</code> (<code>fusermount3</code> or <code>umount</code>)</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h4>HTTP server</h4>
+        <p>
+          <code>rpack server</code> exposes the raw software-root tree. Clients can fetch archive
+          files directly, for example:
+        </p>
+        <pre><code>curl -O http://catalog.example.org:8080/myproject/myapp/1.0.0/archive.sqsh
+curl -O http://catalog.example.org:8080/myproject/myapp/1.0.0/archive.zip</code></pre>
+        <p>
+          Browsing <code>http://host:8080/</code> in a web browser shows directory indexes at
+          each level (project → package → version → archive files).
+        </p>
+
+        <h4>Remote FUSE mount</h4>
+        <p>
+          <code>rpack mount</code> presents a unified POSIX tree at
+          <code>/project/package/version/…</code> under the mount point. When a version is first
+          accessed, the client:
+        </p>
+        <ol>
+          <li>Downloads <code>archive.json</code>, <code>archive.sqsh</code>, and
+            <code>archive.zip</code> from the server into a local cache</li>
+          <li>Mounts the SquashFS image for directory structure and small inlined files</li>
+          <li>Extracts large-file payloads from ZIP on demand when they are read (using
+            <code>min_size_bytes</code> from <code>archive.json</code>)</li>
+        </ol>
+        <p>
+          Cache location: <code>~/.cache/rpack/</code> for normal users,
+          <code>/var/cache/rpack/</code> when running as root. The mount is read-only.
+        </p>
+
+        <h4>Example workflow</h4>
+        <pre><code># One-time setup on the catalog host
+rpack config /software
+rpack create /build/myapp-1.0.0/ myproject myapp 1.0.0
+
+# Publish (foreground; use systemd or a reverse proxy in production)
+rpack server 8080
+
+# On a client machine — browse or run software without a full hunpack restore
+rpack mount http://catalog.example.org:8080 /mnt/software &
+ls /mnt/software/myproject/myapp/1.0.0/bin/
+/mnt/software/myproject/myapp/1.0.0/bin/myapp --help
+
+rpack umount /mnt/software</code></pre>
+
+        <h4>Relation to other tools</h4>
+        <ul>
+          <li><code>rpack create</code> is a thin wrapper around <code>hpack</code> — same archive
+            format as everywhere else in this documentation</li>
+          <li><code>rpack mount</code> resembles <code>hfs</code> (SquashFS + on-demand ZIP), but
+            archives are pulled over HTTP from <code>rpack server</code> rather than read locally</li>
+          <li>For tape, offsite copy, or full restore, use <code>hunpack</code> on the archive
+            directory under the software root as you would for any HPACK snapshot</li>
+        </ul>
+
+        <p>
+          Requires FUSE3 and libzip at build time. The server uses the bundled
+          <code>cpp-httplib</code> HTTP stack.
+        </p>
+      </section>
+
+      <!-- capsule / capsulefs -->
+      <section id="capsule">
+        <div class="tool-header">
+          <h3>capsule / capsulefs</h3>
+          <span class="tool-cmd">Capsule-format software publishing and mount</span>
+        </div>
+        <p>
+          <code>capsule</code> and <code>capsulefs</code> split the
+          <a href="#rpack">rpack</a> workflow into two focused tools: publish and serve
+          Capsule-format archives with <code>capsule</code>, mount them over HTTP with
+          <code>capsulefs</code>. They share the same software-root configuration
+          (<code>~/.config/cern-hpack</code>) and HTTP server cache as <code>rpack</code>.
+        </p>
+
+        <div class="highlight">
+          <strong>Capsule vs legacy layout.</strong>
+          Capsule archives keep the same SquashFS + path-named ZIP member model as standard HPACK,
+          but rename artifacts for catalog use: <code>namespace.sqsh</code>,
+          <code>manifest.json</code> (<code>capsule-hpack-v1</code>), and
+          <code>payloads/payload-NNNN.zip</code>. Existing tools detect either layout.
+        </div>
+
+        <h4 id="capsule-format">Capsule format reference</h4>
+        <p>
+          Capsule is layout ID <code>capsule-hpack-v1</code>. The dual-store model is unchanged:
+          SquashFS holds the directory tree and small inlined files; Zstandard-compressed ZIP
+          volumes hold large-file payloads. Only artifact names and the metadata envelope differ
+          from legacy HPACK.
+        </p>
+
+        <h5>Legacy ↔ Capsule artifact mapping</h5>
+        <table>
+          <thead>
+            <tr><th>Role</th><th>Legacy HPACK</th><th>Capsule (<code>capsule-hpack-v1</code>)</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>SquashFS image</td>
+              <td><code>archive.sqsh</code></td>
+              <td><code>namespace.sqsh</code></td>
+            </tr>
+            <tr>
+              <td>Metadata / statistics</td>
+              <td><code>archive.json</code></td>
+              <td><code>manifest.json</code></td>
+            </tr>
+            <tr>
+              <td>Primary ZIP payload</td>
+              <td><code>archive.zip</code></td>
+              <td><code>payloads/payload-0001.zip</code></td>
+            </tr>
+            <tr>
+              <td>Multi-volume list</td>
+              <td><code>archive.zip.manifest</code></td>
+              <td><code>payloads/payloads.manifest</code></td>
+            </tr>
+            <tr>
+              <td>Additional ZIP volumes</td>
+              <td><code>archive.0.zip</code>, <code>archive.1.zip</code>, …</td>
+              <td><code>payloads/payload-0002.zip</code>, …</td>
+            </tr>
+            <tr>
+              <td>Operation log</td>
+              <td><code>archive.log</code></td>
+              <td><code>archive.log</code> (unchanged)</td>
+            </tr>
+            <tr>
+              <td>Incremental deletions</td>
+              <td><code>archive.deleted</code></td>
+              <td><code>archive.deleted</code> (unchanged)</td>
+            </tr>
+          </tbody>
+        </table>
+        <p>
+          Layout detection is automatic: if <code>manifest.json</code> contains
+          <code>"format": "capsule-hpack-v1"</code>, tools use Capsule paths; otherwise they
+          expect legacy <code>archive.*</code> names. Remote fetch helpers fall back from
+          <code>namespace.sqsh</code> to <code>archive.sqsh</code> when needed.
+        </p>
+
+        <h5><code>manifest.json</code> schema</h5>
+        <p>
+          <code>manifest.json</code> wraps the same statistics body that legacy
+          <code>archive.json</code> would contain, plus Capsule-specific header fields. Create it
+          with <code>hpack -j --capsule</code> (or any tool that passes <code>--capsule</code> to
+          <code>hpack</code>).
+        </p>
+        <table>
+          <thead>
+            <tr><th>Field</th><th>Type</th><th>Description</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>format</code></td>
+              <td>string</td>
+              <td>Always <code>capsule-hpack-v1</code></td>
+            </tr>
+            <tr>
+              <td><code>namespace</code></td>
+              <td>string</td>
+              <td>SquashFS relpath under the archive directory (default <code>namespace.sqsh</code>)</td>
+            </tr>
+            <tr>
+              <td><code>payloads[]</code></td>
+              <td>array</td>
+              <td>Ordered payload volumes; each entry has <code>id</code> (e.g. <code>payload-0001</code>)
+                and <code>path</code> (e.g. <code>payloads/payload-0001.zip</code>)</td>
+            </tr>
+            <tr>
+              <td><code>config.min_size_bytes</code></td>
+              <td>number</td>
+              <td>Threshold for ZIP vs SquashFS inline storage (same semantics as legacy)</td>
+            </tr>
+            <tr>
+              <td><code>config.volume_size_bytes</code></td>
+              <td>number</td>
+              <td>ZIP split size when <code>--volume-size</code> was used</td>
+            </tr>
+            <tr>
+              <td><code>config.zip_pattern</code></td>
+              <td>string</td>
+              <td>Present when <code>--zip-pattern</code> selected the ZIP/SquashFS split</td>
+            </tr>
+            <tr>
+              <td><code>paths.zip_prefix</code></td>
+              <td>string</td>
+              <td>Remote URI prefix for payload volumes when stored separately from metadata</td>
+            </tr>
+            <tr>
+              <td><code>paths.source</code>, <code>paths.archive</code>, …</td>
+              <td>string</td>
+              <td>Source and archive location labels (same as <code>archive.json</code>)</td>
+            </tr>
+            <tr>
+              <td><code>files</code>, <code>sizes</code>, <code>timing</code>, …</td>
+              <td>object</td>
+              <td>Backup statistics from <code>hpack -j</code> (file counts, compression ratio, elapsed time)</td>
+            </tr>
+            <tr>
+              <td><code>source_type</code></td>
+              <td>string</td>
+              <td><code>package</code> or <code>s3</code> when created from package or S3 object sources</td>
+            </tr>
+            <tr>
+              <td><code>object_mode</code></td>
+              <td>boolean</td>
+              <td><code>true</code> for S3 object-mode archives</td>
+            </tr>
+          </tbody>
+        </table>
+        <p>Example (abbreviated):</p>
+        <pre><code>{
+  "format": "capsule-hpack-v1",
+  "namespace": "namespace.sqsh",
+  "payloads": [
+    {"id": "payload-0001", "path": "payloads/payload-0001.zip"},
+    {"id": "payload-0002", "path": "payloads/payload-0002.zip"}
+  ],
+  "config": {
+    "min_size_bytes": 262144,
+    "volume_size_bytes": 10737418240
+  },
+  "files": { "total_regular": 8421 },
+  "sizes": {
+    "uncompressed_bytes": 5368709120,
+    "compressed_bytes": 2147483648,
+    "compression_ratio": 0.4
+  },
+  "paths": {
+    "source": "/build/myapp-1.0.0",
+    "archive": "/software/myproject/myapp/1.0.0"
+  }
+}</code></pre>
+        <p>
+          ZIP members inside each payload volume use the <strong>original file paths</strong> as
+          member names — not content-addressed hashes. This matches legacy HPACK and keeps
+          restore, FUSE, and deduplication tools path-oriented.
+        </p>
+
+        <h5>Multi-volume payloads</h5>
+        <p>
+          When <code>hpack --volume-size</code> splits ZIP data, Capsule writes volumes under
+          <code>payloads/payload-NNNN.zip</code> and lists them in both
+          <code>manifest.json</code> (<code>payloads[]</code>) and
+          <code>payloads/payloads.manifest</code>. The sidecar manifest is a line-oriented file
+          (same format as legacy <code>archive.zip.manifest</code>):
+        </p>
+        <pre><code># optional comment lines
+volume_size_limit=10737418240
+payloads/payload-0001.zip
+payloads/payload-0002.zip</code></pre>
+        <p>
+          Discovery order: <code>manifest.json</code> <code>payloads[]</code> first, then
+          <code>payloads.manifest</code>, then a lone <code>payloads/payload-0001.zip</code>.
+          HTTP FUSE clients open all listed volumes and resolve large files with range reads
+          across the set.
+        </p>
+
+        <h5>Creating Capsule archives from other sources</h5>
+        <p>
+          <code>--capsule</code> works with every <code>hpack</code> source mode, not only local
+          directory trees:
+        </p>
+        <ul>
+          <li><strong>Package sources</strong> — <code>tar</code>, <code>tar.gz</code>,
+            <code>rpm</code>, or <code>http(s)://</code> URLs (<code>source_type: package</code> in
+            metadata)</li>
+          <li><strong>S3 object mode</strong> —
+            <code>hpack s3://bucket/prefix/ … --capsule</code>
+            (<code>object_mode: true</code>)</li>
+          <li><strong>XRootD tree</strong> —
+            <code>hpack root://host//path/ … --capsule --remote</code></li>
+          <li><strong>Software catalog</strong> — <code>capsule create</code> (always Capsule) or
+            <code>rpack create --capsule</code></li>
+        </ul>
+        <p>
+          Restore, merge, deduplicate, and purge tools (<code>hunpack</code>, <code>hmerge</code>,
+          <code>hdup</code>, <code>hpurge</code>) auto-detect Capsule layout from files present
+          under the archive directory.
+        </p>
+
+        <h5>Environment variables (server and client)</h5>
+        <table>
+          <thead>
+            <tr><th>Variable</th><th>Used by</th><th>Purpose</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>RPACK_SERVER_CACHE</code></td>
+              <td><code>capsule server</code>, <code>rpack server</code></td>
+              <td>Override server-side download cache directory</td>
+            </tr>
+            <tr>
+              <td><code>HPACK_TMPDIR</code></td>
+              <td>server cache fallback</td>
+              <td>When unset, cache defaults to <code>$HPACK_TMPDIR/rpack-server</code></td>
+            </tr>
+            <tr>
+              <td><code>RPACK_SERVER_CACHE_MAX</code></td>
+              <td><code>capsule server --cache-quota</code></td>
+              <td>Maximum server cache size in bytes (default <code>10G</code>)</td>
+            </tr>
+          </tbody>
+        </table>
+        <p>
+          FUSE client extract cache: <code>~/.cache/capsulefs/</code> (or
+          <code>/var/cache/capsulefs/</code> as root) for <code>capsulefs</code>;
+          <code>~/.cache/rpack/</code> for <code>rpack mount</code>.
+        </p>
+
+        <h5>Testing and validation</h5>
+        <p>
+          Capsule layout and app integration are covered by unit tests
+          (<code>capsule_format_tests</code>, <code>capsule_apps_tests</code>,
+          <code>hpack_tests</code> CapsulePack/CapsuleUnpack) and a Linux smoke script:
+        </p>
+        <pre><code>cmake -DBUILD_TESTING=ON .. && make capsule capsulefs hpack hunpack
+ctest -R 'capsule_format_tests|capsule_apps_tests'
+bash scripts/test-capsule-smoke.sh
+
+# Optional FUSE mount step in the smoke script:
+RUN_CAPSULEFS_MOUNT=1 bash scripts/test-capsule-smoke.sh</code></pre>
+        <p>
+          GitLab CI runs these checks on AlmaLinux (<code>test-el9</code>,
+          <code>test-el9-arm</code>) after building the Capsule toolchain binaries.
+        </p>
+
+        <h5>Roadmap (not yet implemented)</h5>
+        <p>
+          The current Capsule format is intentionally minimal. Planned extensions include
+          per-object SHA-256 entries in <code>manifest.json</code>, signed manifests under
+          <code>signatures/</code>, semantic change journals with prefetch hints, a richer
+          <code>files[]</code> catalog, OCI image bridging, and content-addressed blob stores.
+          None of these are required to publish or mount archives with today's tools.
+        </p>
+
+        <h4>Software root layout (Capsule)</h4>
+        <pre class="file-tree">/software/                          ← software-root
+└── myproject/
+    └── myapp/
+        └── 1.0.0/
+            ├── namespace.sqsh
+            ├── manifest.json
+            └── payloads/
+                └── payload-0001.zip</pre>
+
+        <h4><code>capsule</code> — publish and serve</h4>
+        <p>
+          Use <code>capsule</code> on the catalog host to configure the tree, build releases,
+          and serve them over HTTP. <code>create</code> (alias <code>publish</code>) always passes
+          <code>--capsule</code> to <code>hpack</code>. There is no mount subcommand — clients
+          use <code>capsulefs</code> instead.
+        </p>
+        <pre><code>capsule config /software
+capsule create /build/myapp-1.0.0/ myproject myapp 1.0.0 [--min-size=256K] [--debug]
+capsule publish /build/myapp-1.0.0/ myproject myapp 1.0.0   # alias for create
+capsule ls [project] [package]
+capsule server [port] [--cache-quota=10G]
+capsule serve 8080                                          # alias for server
+capsule cache status
+capsule cache clean --all
+capsule cache clean myproject myapp 1.0.0</code></pre>
+
+        <table>
+          <thead>
+            <tr><th>Command</th><th>Description</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>config</code></td>
+              <td>Set or display the absolute <code>software-root</code> path</td>
+            </tr>
+            <tr>
+              <td><code>create</code> / <code>publish</code></td>
+              <td>Run <code>hpack --capsule</code> into
+                <code>software-root/project/package/version/</code>.
+                Source may be a directory, <code>tar</code>/<code>rpm</code> file, or
+                <code>http(s)</code> URL.</td>
+            </tr>
+            <tr>
+              <td><code>ls</code></td>
+              <td>List projects, packages, and versions</td>
+            </tr>
+            <tr>
+              <td><code>server</code> / <code>serve</code></td>
+              <td>HTTP catalog server (default port <code>8080</code>)</td>
+            </tr>
+            <tr>
+              <td><code>cache</code></td>
+              <td>Inspect or clean the server-side download cache</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h4><code>capsulefs</code> — remote FUSE mount</h4>
+        <p>
+          <code>capsulefs</code> is the read-only FUSE client for archives served by
+          <code>capsule server</code> (or <code>rpack server</code> when the version directory
+          uses Capsule layout). Small files come from <code>namespace.sqsh</code>; large files
+          are fetched on demand from <code>payloads/*.zip</code>.
+        </p>
+        <pre><code>capsulefs mount http://catalog.example.org:8080/myproject/myapp/1.0.0 /mnt/myapp
+capsulefs umount /mnt/myapp</code></pre>
+        <p>
+          The mount runs in the foreground until interrupted. When a version path is first
+          accessed under the mount point, the client:
+        </p>
+        <ol>
+          <li>Fetches <code>manifest.json</code> (or legacy <code>archive.json</code>) and
+            <code>payloads/payloads.manifest</code> when present</li>
+          <li>Downloads <code>namespace.sqsh</code> into the local cache and loop-mounts it
+            read-only for directory structure and small inlined files</li>
+          <li>Builds HTTP URLs for every payload volume listed in the manifest and opens them
+            as a multi-volume ZIP set (requires libcurl at build time)</li>
+          <li>On read of a large file, extracts the ZIP member on demand via HTTP range requests
+            and caches the result under <code>files/</code> in the version cache directory</li>
+        </ol>
+        <p>
+          Client cache:
+          <code>~/.cache/capsulefs/</code> for normal users,
+          <code>/var/cache/capsulefs/</code> when running as root. The threshold for ZIP vs
+          SquashFS reads comes from <code>config.min_size_bytes</code> in
+          <code>manifest.json</code>. Behaviour matches
+          <a href="#rpack">rpack mount</a> except for artifact names and cache branding.
+        </p>
+
+        <h4>Example workflow</h4>
+        <pre><code># Catalog host
+capsule config /software
+capsule create /build/myapp-1.0.0/ myproject myapp 1.0.0
+capsule server 8080
+
+# Client
+capsulefs mount http://catalog.example.org:8080/myproject/myapp/1.0.0 /mnt/myapp &
+ls /mnt/myapp/bin/
+/mnt/myapp/bin/myapp --version
+capsulefs umount /mnt/myapp</code></pre>
+
+        <h4>When to use which tool</h4>
+        <table>
+          <thead>
+            <tr><th>Goal</th><th>Tool</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Legacy <code>archive.sqsh</code> / <code>archive.zip</code> catalog</td>
+              <td><code>rpack create</code> (optional <code>--capsule</code>) + <code>rpack mount</code></td>
+            </tr>
+            <tr>
+              <td>Capsule-format catalog (recommended for new releases)</td>
+              <td><code>capsule create</code> + <code>capsulefs mount</code></td>
+            </tr>
+            <tr>
+              <td>Direct archive backup (not a software catalog)</td>
+              <td><code>hpack --capsule</code> or legacy <code>hpack</code></td>
+            </tr>
+          </tbody>
+        </table>
+
+        <p>
+          Requires FUSE3 at build time for <code>capsulefs</code>. See also
+          <code>man capsule(1)</code> and <code>man capsulefs(1)</code>.
+        </p>
+      </section>
+
+      <!-- Workflows -->
+      <section id="workflows">
+        <h2>Example workflows</h2>
+
+        <h3>Daily incremental backup chain</h3>
+        <pre><code># Sunday: full backup
+hpack /home/user/ /backup/ full-2025w24 -j
+
+# Monday–Saturday: incrementals
+hpack /home/user/ /backup/ incr-2025w24-mon --ref /backup/ full-2025w24 -j
+hpack /home/user/ /backup/ incr-2025w24-tue --ref /backup/ incr-2025w24-mon -j
+
+# Restore Tuesday snapshot
+hunpack /backup/ incr-2025w24-tue /restore/ --base /backup/ full-2025w24</code></pre>
+
+        <h3>Offsite copy with deduplication</h3>
+        <pre><code>hpack /data/experiment/ /local/ run42 -j --volume-size=5G
+hdup /local/ run42 -v
+hdup /local/ run42 --apply
+# Copy /local/run42/ to tape or remote storage</code></pre>
+
+        <h3>Verify before restore</h3>
+        <pre><code>hmount /backup/ myarchive /mnt/check/
+diff -rq /mnt/check/ /original/data/
+hmount -u /mnt/check/</code></pre>
+
+        <h3>Consolidate incrementals</h3>
+        <pre><code>hmerge /backup/ full /backup/ incr /backup/ merged -f
+hunpack /backup/ merged /restored/</code></pre>
+      </section>
+
+      <!-- Restic repository backup -->
+      <section id="restic-backup">
+        <h2>Backing up Restic repositories with HPACK</h2>
+        <p>
+          Restic and HPACK solve different problems, but they combine well. Use Restic for
+          day-to-day deduplicated backups on disk or object storage; use HPACK to take
+          <em>point-in-time snapshots</em> of an entire Restic repository for tape, air-gapped
+          copies, or long-term archival. HPACK wraps the repository directory tree into a
+          small set of large sequential files — exactly what LTO and offline storage expect.
+        </p>
+
+        <div class="highlight tape">
+          <strong>Typical pattern.</strong>
+          Restic handles incremental backups and chunk deduplication inside the live repository.
+          HPACK periodically archives that repository as a self-contained snapshot you can write
+          to tape without copying millions of tiny blob files individually.
+        </div>
+
+        <h3>What a Restic repository looks like</h3>
+        <p>
+          A Restic repository is an ordinary directory (local path, SFTP mount, or similar).
+          HPACK treats it like any other source tree — file paths and contents are preserved
+          verbatim. A typical layout:
+        </p>
+        <pre class="file-tree">/srv/restic/myrepo/
+├── config                 # repository format and id
+├── keys/                  # encryption key blobs
+├── snapshots/             # snapshot metadata (JSON)
+├── index/                 # pack indexes
+├── data/                  # content-addressed pack files (bulk of the size)
+│   ├── 21/
+│   │   └── 2134abcd…      # encrypted, compressed pack blob
+│   ├── 3f/
+│   │   └── 3f89ef01…
+│   └── …
+└── locks/                 # short-lived lock files (optional to exclude from backup)</pre>
+
+        <p>
+          Most repository size lives under <code>data/</code> in pack files that are already
+          encrypted and compressed by Restic. HPACK stores these large packs in ZSTD-compressed
+          ZIP volumes; smaller metadata files (config, snapshots, index entries, keys) are
+          inlined or referenced from the SquashFS image.
+        </p>
+
+        <h3>Creating an HPACK snapshot of a Restic repo</h3>
+        <pre><code># After your normal Restic backups:
+restic -r /srv/restic/myrepo backup /home /data
+
+# Archive the whole repository to HPACK (tape-sized volumes)
+hpack /srv/restic/myrepo/ /archive/restic/ myrepo-20250615 \
+  --volume-size=10G --min-size=1M -j</code></pre>
+
+        <p>
+          Use <code>--volume-size</code> to match LTO cartridge capacity. Tune
+          <code>--min-size</code> so pack files under <code>data/</code> go to ZIP while
+          metadata stays in SquashFS (the default from <code>archive.json</code> is fine for
+          most repos; <code>1M</code> is a sensible starting point).
+        </p>
+
+        <h3>Resulting HPACK archive layout</h3>
+        <p>
+          The HPACK snapshot is a single directory — easy to catalog and copy to tape:
+        </p>
+        <pre class="file-tree">/archive/restic/myrepo-20250615/
+├── archive.sqsh           # directory tree: config, keys/, snapshots/, index/, data/ layout
+├── archive.0.zip          # large Restic pack files (ZSTD-compressed again by HPACK)
+├── archive.1.zip          # further volumes when --volume-size is set
+├── archive.zip.manifest   # ordered volume list
+├── archive.json           # HPACK statistics (min_size_bytes, sizes, timing, …)
+└── archive.log            # operation log</pre>
+
+        <p>
+          Inside the SquashFS image, paths mirror the original repository, e.g.
+          <code>data/21/2134abcd…</code> and <code>snapshots/abc123…</code>. After
+          <code>hunpack</code>, the restored tree is a valid Restic repository again.
+        </p>
+
+        <h3>Incremental HPACK archives of the same repo</h3>
+        <p>
+          When the Restic repository grows (new packs and snapshots after the next
+          <code>restic backup</code>), you can take an HPACK incremental against a
+          previous HPACK snapshot. Only changed or new files in the repository tree are
+          written; unchanged Restic packs that HPACK already archived are skipped.
+        </p>
+        <pre><code># First archival snapshot (full HPACK)
+hpack /srv/restic/myrepo/ /archive/restic/ myrepo-full --volume-size=10G -j
+
+# Later: Restic has added new packs; archive only the delta
+restic -r /srv/restic/myrepo backup /home /data
+hpack /srv/restic/myrepo/ /archive/restic/ myrepo-incr-20250622 \
+  --ref /archive/restic/ myrepo-full --volume-size=10G -j</code></pre>
+
+        <p>
+          Restore the incremental HPACK snapshot with <code>hunpack --base</code>, then
+          point Restic at the restored directory. Alternatively, merge full + incremental
+          HPACK archives with <code>hmerge</code> to produce one standalone full snapshot
+          before writing to tape.
+        </p>
+
+        <h3>Restore and use with Restic</h3>
+        <pre><code># Restore HPACK snapshot to a local directory
+hunpack /archive/restic/ myrepo-20250615 /restore/restic-repo/ --min-size=1M
+
+# Or restore an incremental chain
+hunpack /archive/restic/ myrepo-incr-20250622 /restore/restic-repo/ \
+  --base /archive/restic/ myrepo-full --min-size=1M
+
+# Use Restic normally on the restored repository
+export RESTIC_PASSWORD=…
+restic -r /restore/restic-repo snapshots
+restic -r /restore/restic-repo restore latest --target /recover/</code></pre>
+
+        <h3>Offsite and tape workflow</h3>
+        <pre><code># 1. Restic backup (live repo on disk)
+restic -r /srv/restic/myrepo backup /important/data
+
+# 2. HPACK archival snapshot with tape-sized volumes
+hpack /srv/restic/myrepo/ /staging/tape/ restic-q2-2025 --volume-size=10G -j
+
+# 3. Optional: measure internal duplicates within this snapshot
+hdup /staging/tape/ restic-q2-2025
+
+# 4. Write the whole archive directory to LTO
+tar cvf /dev/nst0 -C /staging/tape restic-q2-2025
+
+# 5. Disaster recovery: extract from tape, hunpack, then restic restore
+tar xvf /dev/nst0 -C /recover/
+hunpack /recover/ restic-q2-2025 /recover/restic-repo/
+restic -r /recover/restic-repo restore latest --target /restored/</code></pre>
+
+        <h3>Notes and recommendations</h3>
+        <ul>
+          <li>
+            <strong>Restic encryption is preserved.</strong> HPACK copies bytes as-is; pack
+            files remain Restic-encrypted inside the archive. You still need the Restic
+            password (or key file) after restore — HPACK does not replace Restic’s key management.
+          </li>
+          <li>
+            <strong>Double compression.</strong> Restic packs are already compressed. HPACK
+            applies ZSTD again in ZIP volumes; gains are usually modest but the layout benefit
+            for tape remains the main reason to archive this way.
+          </li>
+          <li>
+            <strong>Live repository consistency.</strong> Run HPACK while Restic is not writing
+            to the repository, or snapshot the repo directory (filesystem snapshot, read-only
+            mount) first. Avoid copying active <code>locks/</code> entries if a backup is in
+            progress.
+          </li>
+          <li>
+            <strong><code>hdup</code> on Restic archives.</strong> Restic pack filenames are
+            content-addressed and normally unique; deduplication wins inside a single HPACK
+            snapshot are often small. The main space savings come from Restic itself and from
+            HPACK incrementals that skip unchanged packs.
+          </li>
+          <li>
+            <strong>Remote storage.</strong> Store HPACK archives on EOS/S3 with
+            <code>--remote</code> while keeping the live Restic repo on local disk, or use
+            <code>--zip-prefix</code> to place large ZIP volumes on object storage and metadata
+            locally.
+          </li>
+        </ul>
+        <p>
+          For a full two-tier setup (Restic clients → <code>rest-server</code> → HPACK overlay
+          archival), see <a href="#restic-rest-server">Restic rest-server with HPACK overlay archival</a>.
+        </p>
+      </section>
+
+      <!-- Restic rest-server + HPACK overlay -->
+      <section id="restic-rest-server">
+        <h2>Restic rest-server with HPACK overlay archival</h2>
+        <p>
+          This chapter describes a practical <strong>two-tier backup</strong> used when clients
+          run on Linux, macOS, or Windows but the long-term archive should be HPACK-shaped
+          (tape-friendly, self-contained snapshots):
+        </p>
+        <ul>
+          <li><strong>Tier 1 — operational:</strong> Restic clients push to a central
+            <a href="https://github.com/restic/rest-server">rest-server</a> over HTTP(S).</li>
+          <li><strong>Tier 2 — archival:</strong> On the backup server, periodically merge the
+            live Restic repo with the last HPACK snapshot using a <strong>overlay filesystem</strong>,
+            then run <code>hpack --ref</code> to create an incremental HPACK archive for tape or offsite storage.</li>
+        </ul>
+
+        <div class="highlight tape">
+          <strong>Why overlay?</strong>
+          The live Restic repo and the last HPACK snapshot both represent the same logical tree.
+          Overlay (lower = mounted HPACK snapshot, upper = rsync delta from live repo) gives
+          <code>hpack</code> a complete current tree without copying unchanged Restic pack files
+          again. Only new or changed paths land in <code>upper/</code>; <code>hpack --ref</code>
+          skips bytes already archived.
+        </div>
+
+        <h3>Architecture</h3>
+        <pre class="file-tree">Clients (Linux / macOS / Windows)
+    │  restic backup  (HTTPS)
+    ▼
+Backup server
+├── rest-server  ──►  /srv/restic-repos/laptops/alice/     ← live Restic repo (many small packs)
+│
+└── HPACK archival (scheduled)
+    ├── hmount last snapshot → /staging/alice/base/
+    ├── overlay + rsync live repo → /staging/alice/merged/
+    ├── hpack merged --ref last → /archive/restic/laptops-alice/incr-2025q2/
+    └── copy /archive/.../ to LTO or offsite</pre>
+
+        <h3>Server directory layout</h3>
+        <p>Example paths on the Linux backup host:</p>
+        <pre class="file-tree">/srv/restic-repos/              # rest-server --path (one subdir per client repo)
+└── laptops/alice/             # live repo: config, data/, index/, snapshots/, keys/
+
+/archive/restic/               # HPACK archival tier
+└── laptops-alice/
+    ├── full-2025q1/           # first full HPACK of the Restic repo tree
+    └── incr-2025q2/           # incremental HPACK (--ref full-2025q1)
+
+/staging/alice/                # transient overlay workspace (per archival job)
+├── base/                      # hmount of last HPACK snapshot
+├── upper/                     # rsync landing zone (changed packs)
+├── work/                      # overlay work dir
+└── merged/                    # unified view → hpack source</pre>
+
+        <h3>1. Install and run rest-server</h3>
+        <p>
+          Install <a href="https://github.com/restic/rest-server">rest-server</a> on the backup
+          host (distribution package or release binary). It exposes Restic’s REST API over HTTP
+          and stores repos as ordinary directories under <code>--path</code>.
+        </p>
+        <pre><code># Serve all repos under /srv/restic-repos (typical port 8000)
+rest-server --path /srv/restic-repos --listen :8000
+
+# Production: put TLS + auth in front (reverse proxy, or rest-server options)
+# Repo URL for client "alice": rest:https://backup.example.org:8000/laptops/alice/</code></pre>
+        <p>
+          The REST backend uses the <strong>same on-disk layout</strong> as a local Restic repo.
+          You can run <code>hpack</code> directly on
+          <code>/srv/restic-repos/laptops/alice/</code> when Restic is idle — no export step.
+        </p>
+
+        <h3>2. Client setup (any OS with Restic)</h3>
+        <p>
+          Clients need Restic, network access to the server, and the repository password.
+          No HPACK software is required on clients.
+        </p>
+        <pre><code># One-time: initialize repository on server (or let first client init)
+export RESTIC_REPOSITORY=rest:https://backup.example.org:8000/laptops/alice/
+export RESTIC_PASSWORD=…
+# Optional HTTP basic auth for rest-server:
+# export RESTIC_REST_USERNAME=…
+# export RESTIC_REST_PASSWORD=…
+
+restic init
+restic backup /home/alice/Documents /home/alice/projects
+restic snapshots</code></pre>
+        <p>
+          On macOS or Windows, install Restic from Homebrew, the official release, or your
+          package manager; set the same <code>RESTIC_REPOSITORY</code> and run
+          <code>restic backup</code> on a schedule (cron, Task Scheduler, launchd).
+        </p>
+
+        <h3>3. First HPACK archival (full snapshot)</h3>
+        <p>
+          After the live repo exists and no Restic backup is in progress (no active
+          <code>locks/</code>), take the first tape-oriented snapshot:
+        </p>
+        <pre><code>LIVE=/srv/restic-repos/laptops/alice
+ARCHIVE=/archive/restic/laptops-alice
+NAME=full-2025q1
+
+hpack "$LIVE/" "$ARCHIVE/" "$NAME" \
+  --volume-size=10G --min-size=1M -j
+
+# Optional: copy to LTO
+# tar cvf /dev/nst0 -C "$ARCHIVE" "$NAME"</code></pre>
+        <p>
+          This creates <code>$ARCHIVE/$NAME/archive.sqsh</code> plus ZIP volume(s) containing
+          the Restic repo tree (see <a href="#restic-backup">Backing up Restic repositories</a>).
+        </p>
+
+        <h3>4. Later archival runs (overlay + incremental HPACK)</h3>
+        <p>
+          When the live Restic repo has grown (new <code>restic backup</code> runs from clients),
+          build a merged view and an incremental HPACK archive:
+        </p>
+        <pre><code>#!/bin/bash
+set -euo pipefail
+
+LIVE=/srv/restic-repos/laptops/alice
+ARCHIVE=/archive/restic/laptops-alice
+REF=full-2025q1                    # or previous incr-2025q1, etc.
+NEW=incr-2025q2
+STAGING=/staging/alice
+
+# Ensure Restic is not writing
+if find "$LIVE/locks" -mindepth 1 -print -quit 2>/dev/null | grep -q .; then
+  echo "Restic locks present; abort." >&2
+  exit 1
+fi
+
+mkdir -p "$STAGING"/{base,upper,work,merged}
+mkdir -p "$ARCHIVE"
+
+# Mount last HPACK snapshot (Restic repo tree inside archive.sqsh)
+hmount "$ARCHIVE/" "$REF" "$STAGING/base"
+
+# Overlay: lower = last archive, upper = rsync deltas
+mount -t overlay overlay \
+  -o lowerdir="$STAGING/base",upperdir="$STAGING/upper",workdir="$STAGING/work" \
+  "$STAGING/merged"
+
+# Sync live repo onto merged view (only changes go to upper/)
+rsync -aH --delete "$LIVE/" "$STAGING/merged/"
+
+# Incremental HPACK from merged tree
+hpack "$STAGING/merged/" "$ARCHIVE/" "$NEW" \
+  --ref "$ARCHIVE/" "$REF" \
+  --volume-size=10G --min-size=1M -j
+
+# Teardown
+umount "$STAGING/merged"
+hmount -u "$STAGING/base"
+rm -rf "$STAGING/upper" "$STAGING/work"</code></pre>
+
+        <p>
+          <code>rsync --delete</code> propagates Restic prune removals into the merged view
+          (overlay whiteouts), so the incremental HPACK can record deleted pack paths in
+          <code>archive.deleted</code> where appropriate.
+        </p>
+
+        <h3>5. Simpler alternative (no overlay)</h3>
+        <p>
+          If the live repo stays on local disk and you accept <code>hpack</code> walking it
+          directly, Restic’s immutable pack files often make this enough:
+        </p>
+        <pre><code>hpack /srv/restic-repos/laptops/alice/ /archive/restic/laptops-alice/ incr-2025q2 \
+  --ref /archive/restic/laptops-alice/ full-2025q1 --volume-size=10G -j</code></pre>
+        <p>
+          Unchanged packs (same path, size, mtime) are skipped via <code>--ref</code>. Use the
+          overlay pipeline when you want explicit rsync staging, isolate the live repo from the
+          archiver, or rebuild from a mounted HPACK snapshot after tape restore.
+        </p>
+
+        <h3>6. Restore path</h3>
+        <pre><code># From HPACK archival tier (full + incrementals)
+hunpack /archive/restic/laptops-alice/ incr-2025q2 /restore/restic-repo/ \
+  --base /archive/restic/laptops-alice/ full-2025q1 --min-size=1M
+
+export RESTIC_PASSWORD=…
+restic -r /restore/restic-repo snapshots
+restic -r /restore/restic-repo restore latest --target /recovered/</code></pre>
+        <p>
+          Operational restore from the <strong>live</strong> repo on the server is unchanged:
+          clients use <code>restic restore</code> against
+          <code>rest:https://backup.example.org:8000/laptops/alice/</code>.
+          HPACK is for cold/tape retention, not day-to-day file recovery.
+        </p>
+
+        <h3>7. Scheduling and housekeeping</h3>
+        <table>
+          <thead>
+            <tr><th>Task</th><th>Suggested frequency</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>restic backup</code> on clients</td><td>Daily or hourly</td></tr>
+            <tr><td><code>restic forget --prune</code> on live repo</td><td>Weekly (policy-dependent)</td></tr>
+            <tr><td>HPACK overlay + <code>--ref</code> archival</td><td>Monthly / quarterly (before tape)</td></tr>
+            <tr><td><code>hmerge</code> HPACK chain</td><td>When incremental chain grows long</td></tr>
+            <tr><td>Copy HPACK directory to LTO</td><td>After each archival snapshot</td></tr>
+          </tbody>
+        </table>
+
+        <h3>Caveats</h3>
+        <ul>
+          <li>
+            <strong>Consistency:</strong> do not run archival while Restic holds
+            <code>locks/</code> on the live repo.
+          </li>
+          <li>
+            <strong>Overlay on FUSE:</strong> lower layer is an <code>hmount</code> view; test
+            your workload (large packs, deletes) before production. Fall back to direct
+            <code>hpack --ref</code> if needed.
+          </li>
+          <li>
+            <strong>Two retention policies:</strong> Restic <code>forget</code> on the live repo
+            does not remove data from older HPACK fulls — usually desirable for archive tier.
+          </li>
+          <li>
+            <strong>Credentials:</strong> Restic repo password remains required after HPACK
+            restore; HPACK does not replace Restic encryption.
+          </li>
+          <li>
+            <strong>rest-server security:</strong> use HTTPS, authentication, and firewall rules;
+            the REST API exposes repository write access.
+          </li>
+        </ul>
+      </section>
+
+      <!-- De-materialize Restic data/ to tape -->
+      <section id="restic-dematerialize">
+        <h2>De-materializing a Restic <code>data/</code> directory onto tape</h2>
+        <p>
+          This pattern frees the local disk consumed by a Restic repository’s bulk
+          <code>data/</code> directory while keeping the repository <strong>fully usable and
+          writable</strong>. You archive <code>data/</code> to tape with <code>hpack</code>,
+          replace it with a writable <a href="#hfs"><code>hfs --overlay</code></a> mount
+          (old packs read from tape on demand, new packs written locally), and capture freshly
+          written packs with periodic incremental <code>hpack</code> backups.
+        </p>
+
+        <div class="highlight tape">
+          <strong>Why this works without <code>prune</code>.</strong>
+          A <code>restic backup</code> only ever <em>appends</em> new pack files to
+          <code>data/</code>; it never reads existing packs for deduplication (that is driven by
+          <code>index/</code>) and never rewrites them (that is <code>prune</code>’s job). So the
+          bulk of <code>data/</code> can live read-only on tape, and only new packs need local
+          space. This pattern assumes you do <strong>not</strong> run
+          <code>restic prune</code> / <code>forget --prune</code> against the tiered repository.
+        </div>
+
+        <h3>What lives where after de-materialization</h3>
+        <p>
+          Keep the small, frequently rewritten metadata directories on local disk; tier only the
+          heavy <code>data/</code> directory through the overlay:
+        </p>
+        <pre class="file-tree">/backup/                           ← Restic repo (still a normal repo)
+├── config                         # local — tiny
+├── keys/                          # local — tiny
+├── snapshots/                     # local — rewritten each backup
+├── index/                         # local — rewritten each backup
+├── locks/                         # local — transient
+└── data/                          ← hfs --overlay mount point
+    ├─ lower  → tape-backed hfs    # /archive/restic/myrepo-data-full (read-only, on tape)
+    └─ upper  → /var/lib/hfs/upper # local — new packs from subsequent backups</pre>
+
+        <div class="highlight">
+          <strong>Only the top-level directories can be separated — not blob types.</strong>
+          Restic stores both file-data blobs and tree (metadata) blobs inside packs under
+          <code>data/</code>, indistinguishable by path. You can tier <code>data/</code> as a
+          whole, but you cannot split “data” packs from “metadata” packs at the filesystem level.
+          Incremental backups do read the <em>parent snapshot’s</em> tree blobs, which live in
+          <code>data/</code> — keep the Restic cache warm (see caveats) so those reads come from
+          the local cache rather than tape.
+        </div>
+
+        <h3>1. Full HPACK of the bulk <code>data/</code> to tape</h3>
+        <p>
+          Point <code>hpack</code> at the repository’s <code>data/</code> subtree only. The
+          metadata directories stay untouched on local disk. Ensure Restic is idle (no active
+          <code>locks/</code>) during the archival.
+        </p>
+        <pre><code>LIVE=/backup                        # the Restic repository
+ARCHIVE=/archive/restic             # tape-backed prefix (POSIX, or root://… EOS, s3://…)
+FULL=myrepo-data-full
+
+# Abort if a Restic backup is currently writing
+test -z "$(ls -A "$LIVE/locks" 2>/dev/null)" || { echo "Restic locks present; abort." >&2; exit 1; }
+
+# Archive ONLY data/ (the bulk packs) to tape-sized ZIP volumes
+hpack "$LIVE/data/" "$ARCHIVE/" "$FULL" --volume-size=10G --min-size=1M -j</code></pre>
+        <p>
+          The archive’s tree is the contents of <code>data/</code> (the <code>00/</code> …
+          <code>ff/</code> pack subdirectories), so when it is mounted back at
+          <code>/backup/data</code> the repository sees exactly the layout it expects. Use
+          <code>--remote</code> / <code>--zip-prefix=URI</code> when the archive lives on
+          EOS/XRootD or S3 (see <a href="#backends">Storage backends</a>).
+        </p>
+
+        <h3>2. Replace <code>data/</code> with a writable overlay</h3>
+        <p>
+          Swap the populated directory for an empty mountpoint, then mount the overlay (lower =
+          tape-backed hfs, read-only; upper = local, writable). The <code>mv</code> + recreate is
+          a near-atomic cutover; the <code>hfs</code> mount is the moment <code>/backup/data</code>
+          becomes the tiered view. <code>--overlay</code> requires root and a long-running process.
+        </p>
+        <pre><code>UPPER=/var/lib/hfs/data-upper       # durable local storage for new packs
+WORK=/var/lib/hfs/data-work         # overlay work dir (must be empty)
+mkdir -p "$UPPER" "$WORK"
+
+# Atomic-ish swap: move old data aside, recreate empty mountpoint
+mv "$LIVE/data" "$LIVE/data.old"
+mkdir "$LIVE/data"
+
+# Mount the writable overlay (add --remote when ARCHIVE is on tape-backed EOS/S3)
+sudo hfs "$ARCHIVE/" "$FULL" "$LIVE/data" --overlay \
+  --upperdir="$UPPER" --workdir="$WORK" &
+
+# After "Overlay mounted at …/data" appears, reclaim the local space
+rm -rf "$LIVE/data.old"</code></pre>
+        <p>
+          Old packs are now served from tape on demand; any new pack Restic writes lands in
+          <code>$UPPER</code> on local disk. The repository is immediately usable again — old
+          and new packs appear in one merged <code>data/</code>.
+        </p>
+
+        <h3>3. Subsequent incremental backups</h3>
+        <p>
+          Routine Restic backups just append new packs to the overlay’s local upper layer and
+          rewrite the local <code>index/</code> and <code>snapshots/</code> — they do not touch
+          the tape:
+        </p>
+        <pre><code>export RESTIC_CACHE_DIR=/var/cache/restic   # keep the cache warm and durable
+restic -r /backup backup /home /data</code></pre>
+        <p>
+          Periodically capture the newly written packs with an <strong>incremental HPACK</strong>
+          of the merged <code>data/</code> view, referencing the previous data archive. Unchanged
+          packs (the lower, tape-backed ones) are skipped by metadata comparison — no tape reads —
+          while new packs from the upper layer are written to tape:
+        </p>
+        <pre><code>INCR=myrepo-data-incr-2025q3
+test -z "$(ls -A "$LIVE/locks" 2>/dev/null)" || { echo "Restic locks present; abort." >&2; exit 1; }
+
+hpack "$LIVE/data/" "$ARCHIVE/" "$INCR" \
+  --ref "$ARCHIVE/" "$FULL" \
+  --volume-size=10G --min-size=1M -j</code></pre>
+
+        <h3>4. Consolidate and reclaim local space</h3>
+        <p>
+          Over time the local upper layer grows as new packs accumulate. Once an incremental has
+          been archived, merge full + incrementals into a new standalone full on tape, then
+          re-point the overlay at the consolidated archive and start a fresh, empty upper:
+        </p>
+        <pre><code>NEWFULL=myrepo-data-full-2025q3
+
+# Merge on the tape tier into one standalone full data archive
+hmerge "$ARCHIVE/" "$FULL" "$ARCHIVE/" "$INCR" "$ARCHIVE/" "$NEWFULL" -f
+
+# Stop the running overlay (SIGINT/SIGTERM unmounts and cleans up)
+kill -TERM "$(pgrep -f "hfs $ARCHIVE/ $FULL")"   # or: systemctl stop hfs-backup-data
+
+# Re-mount using the consolidated full as the new lower; start an empty upper
+mv "$UPPER" "$UPPER.old"
+mkdir -p "$UPPER" "$WORK"
+sudo hfs "$ARCHIVE/" "$NEWFULL" "$LIVE/data" --overlay \
+  --upperdir="$UPPER" --workdir="$WORK" &
+
+# After verifying the repo (e.g. restic snapshots), reclaim the old packs
+rm -rf "$UPPER.old"</code></pre>
+        <p>
+          Because the new full already contains every pack, the old upper can be discarded — the
+          merged archive on tape now backs all of <code>data/</code>. Keep Restic idle during the
+          brief re-mount window (between stopping the old overlay and the new one mounting,
+          <code>/backup/data</code> is momentarily empty).
+        </p>
+
+        <h3>Running the overlay under systemd</h3>
+        <p>
+          <code>hfs --overlay</code> is a long-running root process, so manage it as a service
+          rather than a shell job:
+        </p>
+        <pre><code># /etc/systemd/system/hfs-backup-data.service
+[Unit]
+Description=HPACK overlay for Restic data/ (tape-backed)
+After=local-fs.target remote-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/hfs /archive/restic/ myrepo-data-full /backup/data --overlay \
+  --upperdir=/var/lib/hfs/data-upper --workdir=/var/lib/hfs/data-work
+ExecStop=/bin/kill -TERM $MAINPID
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target</code></pre>
+        <pre><code>systemctl daemon-reload
+systemctl enable --now hfs-backup-data.service</code></pre>
+
+        <h3>Caveats</h3>
+        <ul>
+          <li>
+            <strong>No <code>prune</code>.</strong> This scheme is append-only.
+            <code>restic prune</code> / <code>forget --prune</code> rewrites and reads live packs,
+            generating heavy tape traffic and breaking the “only new packs are local” assumption.
+            Run retention against a non-tiered copy if you need it.
+          </li>
+          <li>
+            <strong>Keep the Restic cache warm and durable.</strong> Incremental backups read the
+            parent snapshot’s tree blobs (stored in <code>data/</code>). With a warm
+            <code>RESTIC_CACHE_DIR</code> these come from local cache; a cold cache will fetch
+            tree packs from tape once. Do not use <code>--no-cache</code>.
+          </li>
+          <li>
+            <strong><code>data/</code> must stay writable.</strong> Use the overlay (writable
+            upper), not a plain read-only <code>hfs</code> mount, or the next
+            <code>restic backup</code> will fail when it writes a new pack.
+          </li>
+          <li>
+            <strong>Restores hit tape.</strong> Restoring old data, or
+            <code>restic check --read-data</code>, reads packs from the tape-backed lower layer —
+            expect high latency. Routine <code>snapshots</code>, <code>ls</code>, and incremental
+            <code>backup</code> stay fast because they only touch the local metadata dirs.
+          </li>
+          <li>
+            <strong>Consistency.</strong> Perform the swap, incremental <code>hpack</code>, and
+            re-mount only while Restic is idle (no <code>locks/</code>). The
+            <code>mv</code>/re-mount windows where <code>/backup/data</code> is briefly empty must
+            not overlap a running backup.
+          </li>
+          <li>
+            <strong>Durable upper layer.</strong> New packs live only in <code>--upperdir</code>
+            until the next incremental <code>hpack</code> writes them to tape. Put it on reliable
+            storage with adequate free space, and run incrementals before it grows too large.
+          </li>
+          <li>
+            <strong>Linux only.</strong> <code>--overlay</code> uses a kernel overlayfs mount and
+            requires root, the <code>overlay</code> module, and <code>squashfuse</code> or
+            <code>mount -t squashfs</code> on the host.
+          </li>
+        </ul>
+        <p>
+          For the related server-side pattern that merges a live repo with the last snapshot
+          before archival, see
+          <a href="#restic-rest-server">Restic rest-server with HPACK overlay archival</a>.
+        </p>
+      </section>
+
+      <!-- Restic comparison -->
+      <section id="restic">
+        <h2>Comparison with Restic</h2>
+        <p>
+          <a href="https://restic.net/">Restic</a> is a popular content-defined-chunking
+          backup program with inline deduplication and encrypted repositories. HPACK targets
+          a different trade-off: snapshot-oriented archives optimized for sequential media,
+          straightforward cataloging, and filesystem-faithful layout. Both are valid choices;
+          the table below summarizes architectural differences. See also
+          <a href="#restic-backup">backing up Restic repositories with HPACK</a> and
+          <a href="#restic-rest-server">Restic rest-server with HPACK overlay archival</a>.
+        </p>
+
+        <h3>Repository and snapshot layout</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Aspect</th>
+              <th>CERN HPACK</th>
+              <th>Restic</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Unit of storage</td>
+              <td>One directory per snapshot: <code>archive.sqsh</code>, ZIP volume(s), text metadata</td>
+              <td>Shared repository: <code>data/</code>, <code>index/</code>, <code>snapshots/</code>, many small pack files keyed by hash</td>
+            </tr>
+            <tr>
+              <td>Snapshot identity</td>
+              <td>Archive name + directory path (<code>/backup/myarchive/</code>)</td>
+              <td>Snapshot ID inside a single initialized repository</td>
+            </tr>
+            <tr>
+              <td>Cross-snapshot structure</td>
+              <td>Independent archive directories; incrementals reference a prior archive explicitly</td>
+              <td>All snapshots share one deduplication pool in the repository</td>
+            </tr>
+            <tr>
+              <td>Files per backup generation</td>
+              <td class="compare-yes">Small fixed set (typically single-digit to low tens)</td>
+              <td class="compare-no">Thousands to millions of blob/pack files across the repo</td>
+            </tr>
+            <tr>
+              <td>Tape / sequential media</td>
+              <td class="compare-yes">Designed for it: volume splitting, contiguous files, self-contained directories</td>
+              <td class="compare-no">Poor fit: random access across many small objects; full repo context needed</td>
+            </tr>
+            <tr>
+              <td>Catalog without special tools</td>
+              <td class="compare-yes"><code>archive.json</code>, <code>archive.log</code>, directory listing</td>
+              <td class="compare-partial">Requires <code>restic snapshots</code> / repository access</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h3>Compression</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Aspect</th>
+              <th>CERN HPACK</th>
+              <th>Restic</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Algorithm</td>
+              <td>Zstandard in ZIP members; SquashFS compression for the tree image</td>
+              <td>Zstandard compresses pack blobs (Restic 0.14+)</td>
+            </tr>
+            <tr>
+              <td>Granularity</td>
+              <td>Per file (whole file in one ZIP member or inlined in SquashFS)</td>
+              <td>Per content-defined chunk inside packs</td>
+            </tr>
+            <tr>
+              <td>Configuration</td>
+              <td><code>--zstd-level</code>, SquashFS compressor at build/pack time</td>
+              <td>Repository format version; compression automatic in modern Restic</td>
+            </tr>
+            <tr>
+              <td>Recompression on dedup</td>
+              <td><code>hdup --apply</code> removes duplicate ZIP entries without recompressing survivors</td>
+              <td>Deduplication is intrinsic; identical chunks stored once at backup time</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h3>Deduplication</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Aspect</th>
+              <th>CERN HPACK</th>
+              <th>Restic</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>When dedup runs</td>
+              <td>Post-backup, optional (<code>hdup</code> measure / <code>--apply</code>)</td>
+              <td>Inline during every backup into the shared repository</td>
+            </tr>
+            <tr>
+              <td>Method</td>
+              <td>Whole-file XXHash64; SquashFS hard links + ZIP entry removal</td>
+              <td>Content-defined chunking (rolling hash); content-addressed blob storage</td>
+            </tr>
+            <tr>
+              <td>Scope</td>
+              <td>Within a single archive (ZIP and SquashFS payloads)</td>
+              <td>Across all snapshots in the repository history</td>
+            </tr>
+            <tr>
+              <td>Cross-snapshot dedup</td>
+              <td class="compare-no">Not automatic; each snapshot is independent unless you merge with <code>hmerge</code></td>
+              <td class="compare-yes">Core feature — unchanged blocks shared across all backups</td>
+            </tr>
+            <tr>
+              <td>Storage efficiency (unchanged data)</td>
+              <td class="compare-partial">Incremental archives store only changes; optional <code>hdup</code> for duplicate files within one snapshot</td>
+              <td class="compare-yes">Excellent for repeated backups of similar data via chunk-level dedup</td>
+            </tr>
+            <tr>
+              <td>Cost of dedup</td>
+              <td>Extra pass after backup; apply rewrites SquashFS and ZIP</td>
+              <td>Paid during backup (hashing + index lookup); no separate apply step</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div class="highlight tape">
+          <strong>Summary.</strong>
+          Restic optimizes for continuous disk/object backup with global deduplication and
+          encryption in a content-addressed store. HPACK optimizes for <em>archival snapshots</em>:
+          a bounded, tape-friendly file set per generation, filesystem-native SquashFS layout,
+          and optional whole-file deduplication when you choose to run <code>hdup</code>.
+          Choose Restic when cross-backup chunk dedup on random-access storage is paramount;
+          choose HPACK when you need LTO-friendly packages, explicit snapshot directories, and
+          straightforward restore from a copied archive folder.
+        </div>
+      </section>
+
+      <!-- License -->
+      <section id="license">
+        <h2>License</h2>
+        <p>
+          CERN HPACK is licensed under <strong>GPL-3.0-or-later</strong>. See the
+          <code>LICENSE</code> file in the source repository for details.
+        </p>
+        <p>
+          Code designer: Andreas Joachim Peters (CERN 2025).
+        </p>
+      </section>
+
+      <footer>
+        CERN HPACK documentation — generated from project sources.
+        Open <code>html/index.html</code> in a browser or serve this directory with any static file server.
+      </footer>
+    </main>
+  </div>
+</body>
+</html>

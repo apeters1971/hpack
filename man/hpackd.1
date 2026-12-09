@@ -1,0 +1,94 @@
+.TH HPACKD 1 "June 2025" "CERN" "User Commands"
+.SH NAME
+hpackd \- HPACK backup agent for scheduled POSIX backups
+.SH SYNOPSIS
+.B hpackd
+[\fB-c\fR \fI/etc/hpackd.conf\fR] [\fB-n\fR] [\fB-f\fR] [\fB--source\fR \fIPATH\fR]
+.SH DESCRIPTION
+.B hpackd
+reads a JSON configuration file, discovers local source directories to back up,
+decides whether each path needs a full or incremental backup, and runs
+.BR hpack (1)
+with configurable parallelism.
+.PP
+State for each source directory is stored in
+.I .hpackd.json
+in the source tree. Archive output mirrors the source path under
+.I archive_target
+and uses a human-readable timestamp as the archive name, for example:
+.PP
+.RS
+source \fI/cern/home/f/foo\fR
+.br
+archive \fI/backup/cern/home/f/foo/2025-06-18_14-30-00/\fR
+.RE
+.PP
+Source discovery rules:
+.IP \(bu 4
+A fixed path such as \fI/cern/home/f/foo\fR backs up that directory.
+.IP \(bu 4
+A trailing slash such as \fI/cern/home/\fR backs up each direct child directory.
+.IP \(bu 4
+A wildcard pattern such as \fI/cern/home/*/\fR uses \fBls -d\fR to expand matching directories.
+.SH OPTIONS
+.TP
+.BR \-c " " \fIPATH\fR
+Configuration file. Default: \fI/etc/hpackd.conf\fR.
+.TP
+.BR \-n
+Dry run. Log planned backups without executing \fBhpack\fR.
+.TP
+.BR \-f ", " \-\-force
+Run a backup even when the full or incremental interval is not due.
+.TP
+.BR \-\-source " " \fIPATH\fR
+Restrict the run to one source directory or configured pattern.
+.TP
+.BR \-h
+Show help.
+.SH CONFIGURATION
+The JSON configuration supports global keys such as
+.BR enabled ,
+.BR log_file ,
+.BR parallelism ,
+.BR archive_target ,
+.BR full_backup_interval ,
+.BR incremental_interval ,
+.BR remote ,
+.BR zip_prefix ,
+and a
+.B paths
+array of per-source overrides. Remote archive prefixes may use
+.BR root:// ,
+.BR xrd:// ,
+or
+.BR s3:// ,
+with
+.B \-\-remote
+passed to \fBhpack\fR when required.
+.PP
+Example configuration files are installed under
+.IR share/doc/cern-hpack/ ,
+including
+.IR hpackd.conf.example ,
+.IR hpackd.conf.local.example ,
+.IR hpackd.conf.multi-user.example ,
+.IR hpackd.conf.remote-eos.example ,
+.IR hpackd.conf.s3.example ,
+and
+.IR hpackd.conf.tuning.example .
+.SH FILES
+.TP
+.I /etc/hpackd.conf
+Default configuration file.
+.TP
+.I /var/log/hpackd.log
+Default log file.
+.TP
+.I .hpackd.json
+Per-source backup state file.
+.SH SEE ALSO
+.BR hpack (1),
+.BR hunpack (1),
+.BR hpackctl (1),
+systemd.timer(5)

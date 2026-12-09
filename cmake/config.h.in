@@ -1,0 +1,10 @@
+#pragma once
+
+// Paths to squashfs tools
+#define MKSQUASHFS_PATH "@MKSQUASHFS_EXECUTABLE@"
+#define UNSQUASHFS_PATH "@UNSQUASHFS_EXECUTABLE@"
+
+// Version information
+#define PROJECT_VERSION "@PROJECT_VERSION@"
+
+#cmakedefine HAVE_SQUASHFS_NG

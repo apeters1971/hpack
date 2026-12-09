@@ -1,0 +1,56 @@
+.TH HPACKCTL 1 "September 2026" "CERN" "User Commands"
+.SH NAME
+hpackctl \- web controller for HPACK scheduled backups
+.SH SYNOPSIS
+.B hpackctl
+[\fB-c\fR \fI/etc/hpackd.conf\fR] [\fB-l\fR \fI:8088\fR] [\fB--hpackd\fR \fIPATH\fR]
+.SH DESCRIPTION
+.B hpackctl
+is a Go HTTP controller for
+.BR hpackd (1).
+It serves a dashboard where operators set full and incremental backup intervals,
+choose source paths and the archive store, then Enable, Disable, or run
+.B Backup Now.
+The UI also shows live job progress, on-disk backup size histograms, disk usage,
+resolved sources, and the agent log.
+.PP
+The controller reads and writes the same JSON configuration as
+.BR hpackd (1).
+Enable/Disable toggle the top-level
+.B enabled
+flag and, when
+.B systemctl
+is available, the
+.B hpackd.timer
+unit.
+.B Backup Now
+runs
+.B hpackd --force
+so a backup starts immediately even if an interval is not due.
+.SH OPTIONS
+.TP
+.BR \-c " " \fIPATH\fR
+Configuration file. Default:
+.IR /etc/hpackd.conf .
+.TP
+.BR \-l " " \fIADDR\fR
+Listen address. Default:
+.IR :8088 .
+.TP
+.BR \-\-hpackd " " \fIPATH\fR
+Path to the
+.B hpackd
+binary. If omitted,
+.B hpackctl
+looks next to itself, then in
+.BR PATH ,
+then
+.IR /usr/bin/hpackd .
+.SH FILES
+.TP
+.I /etc/hpackd.conf
+Shared configuration with
+.BR hpackd (1).
+.SH SEE ALSO
+.BR hpackd (1),
+.BR hpack (1)

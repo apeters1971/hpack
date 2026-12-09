@@ -1,0 +1,24 @@
+{
+  "log_file": "/var/log/hpackd.log",
+  "parallelism": 4,
+  "archive_target": "/backup",
+  "full_backup_interval": "7d",
+  "incremental_interval": "1d",
+  "defaults": {
+    "full_backup_interval": "7d",
+    "incremental_interval": "12h"
+  },
+  "paths": [
+    {
+      "source": "/cern/home/f/foo",
+      "full_backup_interval": "7d",
+      "incremental_interval": "12h"
+    },
+    {
+      "source": "/cern/home/"
+    },
+    {
+      "source": "/cern/home/*/"
+    }
+  ]
+}

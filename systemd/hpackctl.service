@@ -1,0 +1,13 @@
+[Unit]
+Description=HPACK backup controller UI
+Documentation=man:hpackctl(1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/hpackctl -c /etc/hpackd.conf -l :8088
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

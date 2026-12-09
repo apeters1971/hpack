@@ -1,0 +1,67 @@
+.TH HFS 1 "June 2025" "CERN" "User Commands"
+.SH NAME
+hfs \- Mount a hpack backup with on-demand ZIP extraction
+.SH SYNOPSIS
+.B hfs
+\fI<archive_prefix>\fR \fI<archive_name>\fR \fI<mountpoint>\fR [\fIoptions\fR]
+.SH DESCRIPTION
+.B hfs
+provides a read-only FUSE view of a hpack backup archive. Small files are
+served from the SquashFS image (\fIarchive.sqsh\fR); large files are extracted
+on demand from the ZIP volumes (\fIarchive.zip*\fR) into a temporary staging
+directory when opened.
+.PP
+The archive is located at \fIarchive_prefix\fR/\fIarchive_name\fR/.
+.SH OPTIONS
+.TP
+\fB--overlay\fR
+Mount a writable kernel overlay on top of the read-only hfs view. Requires root
+(\fBsudo\fR). Writes go to the upper directory; the archive remains read-only in the
+lower layer.
+.TP
+\fB--upperdir=\fIPATH\fR
+Writable overlay upper directory. Default: \fI<mountpoint>\fR/../upper
+.TP
+\fB--workdir=\fIPATH\fR
+Overlay work directory (must be empty). Default: \fI<mountpoint>\fR/../work
+.TP
+\fB--remote\fR
+Fetch SquashFS and metadata from a remote \fIarchive_prefix\fR (\fBs3://\fR or \fBroot://\fR).
+Required when \fIarchive_prefix\fR is a remote URI.
+.TP
+\fB--remote=\fIRI\fR
+Fetch SquashFS and metadata from a remote URI (same as \fBhpack --remote=\fIRI\fR).
+.TP
+\fB--zip-prefix=\fIRI\fR
+ZIP volume prefix (default: \fIarchive_prefix\fR or \fIzip_prefix\fR from \fIarchive.json\fR).
+.TP
+\fB--authz=\fITOKEN\fR
+Append \fB?authz=\fITOKEN\fR to each \fBroot://\fR or \fBxrd://\fR URL when a remote
+ZIP volume is opened (\fB&authz=\fITOKEN\fR when the URL already has a query string).
+.TP
+\fB--min-size=\fIN\fR
+Minimum file size in bytes to read from the ZIP archive. Smaller files are
+served from SquashFS. When omitted, \fImin_size_bytes\fR is read from
+\fIarchive.json\fR if present.
+.TP
+\fB-h\fR, \fB--help\fR
+Show help message
+.SH EXAMPLES
+.TP
+Mount a local backup:
+.B hfs
+/backup/ myarchive /mnt/data/
+.TP
+Mount with remote ZIP storage:
+.B hfs
+/local/path/ myarchive /mnt/data/ --remote=root://eos.example.org//eos/project/
+.TP
+Writable overlay for incremental updates (e.g. rsync onto a mounted archive):
+.B sudo hfs
+/backup/ myarchive /staging/merged --overlay
+.SH AUTHOR
+CERN
+.SH "SEE ALSO"
+.BR hpack (1),
+.BR hunpack (1),
+.BR hmount (1)

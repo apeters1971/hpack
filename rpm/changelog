@@ -1,0 +1,5 @@
+* Wed Mar 13 2024 CERN Build System <build@cern.ch> - 1.0.0-1
+- Initial release
+- Added support for ceph.dir.rctime attribute tracking
+- Added SQLite-based metadata storage
+- Improved incremental backup performance 

@@ -1,0 +1,18 @@
+#pragma once
+
+#define PACKAGE_NAME "squashfs-tools-ng"
+#define PACKAGE_VERSION "1.2.0"
+
+#define HAVE_PTHREAD 1
+#cmakedefine HAVE_SCHED_GETAFFINITY
+#define HAVE_SYS_XATTR_H 1
+#define HAVE_STRNDUP 1
+#define HAVE_GETOPT 1
+#define HAVE_GETOPT_LONG 1
+#define HAVE_GETSUBOPT 1
+#define HAVE_FNMATCH 1
+#cmakedefine HAVE_STRCHRNUL
+
+#cmakedefine WITH_GZIP
+#cmakedefine WITH_XZ
+#cmakedefine WITH_ZSTD

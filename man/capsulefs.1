@@ -1,0 +1,42 @@
+.TH CAPSULEFS 1 "June 2026" "CERN" "User Commands"
+.SH NAME
+capsulefs \- Mount a Capsule archive served over HTTP
+.SH SYNOPSIS
+.B capsulefs
+\fIcommand\fR [\fIarguments\fR]
+.SH DESCRIPTION
+.B capsulefs
+provides a read-only FUSE view of a Capsule-format archive published by
+\fBcapsule\fR(1) or \fBrpack\fR(1). Small files are served from the SquashFS
+namespace (\fBnamespace.sqsh\fR); large files are fetched on demand from ZIP
+payload volumes under \fBpayloads/\fR.
+.PP
+The server URL typically points at a package version directory served by
+\fBcapsule server\fR, for example
+\fBhttp://localhost:8080/myproj/mypkg/1.0.0\fR.
+.SH COMMANDS
+.TP
+.B mount \fIserver-url\fR \fImountpoint\fR
+Mount the remote Capsule archive at \fImountpoint\fR. The mount runs in the
+foreground until interrupted. Client cache: \fB$HOME/.cache/capsulefs\fR for
+normal users, \fB/var/cache/capsulefs\fR when running as root.
+.TP
+.B umount \fImountpoint\fR
+Unmount \fImountpoint\fR. Uses \fBfusermount3\fR when available, otherwise
+\fBumount\fR.
+.SH EXAMPLES
+.TP
+Mount a capsule served locally:
+.B capsulefs
+mount http://localhost:8080/myproj/mypkg/1.0.0 /mnt/mypkg
+.TP
+Unmount:
+.B capsulefs
+umount /mnt/mypkg
+.SH AUTHOR
+CERN
+.SH "SEE ALSO"
+.BR capsule (1),
+.BR rpack (1),
+.BR hfs (1),
+.BR hmount (1)

@@ -1,0 +1,43 @@
+.TH HMOUNT 1 "March 2024" "CERN" "User Commands"
+.SH NAME
+hmount \- Mount a hpack backup archive
+.SH SYNOPSIS
+.B hmount
+\fI<archive_prefix>\fR \fI<archive_name>\fR \fI<mount_point>\fR
+.br
+.B hmount
+\fB-u\fR \fI<mount_point>\fR
+.br
+.B hmount
+\fI<archive_prefix>\fR \fI<archive_name>\fR \fB--diff\fR \fIDIR\fR
+.br
+.B hmount
+\fI<archive_prefix>\fR \fI<archive_name>\fR \fI<mount_point>\fR \fB--diff-archive\fR \fI<prefix>\fR \fI<name>\fR
+.SH DESCRIPTION
+.B hmount
+mounts a hpack backup archive, which consists of a SquashFS image and a ZIP archive.
+It creates a FUSE mount point that provides read-only access to the backup contents.
+.PP
+The archive is located at \fIarchive_prefix\fR/\fIarchive_name\fR/.
+.SH OPTIONS
+.TP
+\fB--remote\fR
+Fetch \fIarchive.sqsh\fR from a remote \fIarchive_prefix\fR (\fBs3://\fR or \fBroot://\fR).
+Required when \fIarchive_prefix\fR is a remote URI.
+.TP
+\fB--authz=\fITOKEN\fR
+Append \fB?authz=\fITOKEN\fR to each \fBroot://\fR or \fBxrd://\fR URL when a remote
+ZIP volume is opened (\fB&authz=\fITOKEN\fR when the URL already has a query string).
+.TP
+\fB-h\fR, \fB--help\fR
+Show help message
+.SH EXAMPLES
+.TP
+Mount a backup:
+.B hmount
+/backup/ myarchive /mnt/backup/
+.SH AUTHOR
+CERN
+.SH "SEE ALSO"
+.BR hpack (1),
+.BR hunpack (1)

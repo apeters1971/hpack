@@ -1,0 +1,59 @@
+.TH RPACK 1 "June 2026" "CERN" "User Commands"
+.SH NAME
+rpack \- Software catalog server and HTTP distribution for HPACK archives
+.SH SYNOPSIS
+.B rpack
+\fIcommand\fR [\fIarguments\fR]
+.SH DESCRIPTION
+.B rpack
+manages a catalog of software packages under a configured \fIsoftware-root\fR
+directory. Each published version is an HPACK archive (legacy or Capsule layout)
+stored at \fIsoftware-root\fR/\fIproject\fR/\fIpackage\fR/\fIversion\fR/.
+.PP
+Configuration is read from \fB$HOME/.config/cern-hpack\fR as JSON with a
+\fBsoftware-root\fR key. For Capsule-only publishing, see \fBcapsule\fR(1).
+.SH COMMANDS
+.TP
+.B config \fIsoftware-root\fR
+Write the configuration file with an absolute catalog root path.
+.TP
+.B config
+Print the configured \fIsoftware-root\fR.
+.TP
+.B ls [\fIproject\fR] [\fIpackage\fR]
+List projects, packages, or versions.
+.TP
+.B create \fIsrc\fR \fIproject\fR \fIpackage\fR \fIversion\fR [\fIoptions\fR]
+Run \fBhpack\fR(1) to snapshot \fIsrc\fR into the catalog. Options include
+\fB--min-size=\fIN\fR[\fBK\fR|\fBM\fR|\fBG\fR], \fB--capsule\fR, and \fB--debug\fR.
+.TP
+.B server [\fIport\fR] [\fB--cache-quota=\fIN\fR[\fBK\fR|\fBM\fR|\fBG\fR]]
+Serve the catalog over HTTP (default port 8080).
+.TP
+.B cache status|clean ...
+Manage the server-side download cache (see \fBcapsule\fR(1)).
+.TP
+.B mount \fIserver-url\fR \fImountpoint\fR
+Read-only FUSE mount of a remote catalog (foreground).
+.TP
+.B umount \fImountpoint\fR
+Unmount a previous \fBrpack mount\fR.
+.SH EXAMPLES
+.B rpack
+config /software
+.br
+.B rpack
+create ./myapp-1.0.0 myproj myapp 1.0.0 --capsule
+.br
+.B rpack
+server 8080
+.br
+.B rpack
+mount http://localhost:8080/myproj/myapp/1.0.0 /mnt/myapp
+.SH AUTHOR
+CERN
+.SH "SEE ALSO"
+.BR capsule (1),
+.BR capsulefs (1),
+.BR hpack (1),
+.BR hfs (1)

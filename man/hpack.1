@@ -1,0 +1,113 @@
+.TH HPACK 1 "March 2024" "CERN" "User Commands"
+.SH NAME
+hpack \- Create sparse backups of home directories with compression
+.SH SYNOPSIS
+.B hpack
+\fI<source_dir>\fR \fI<archive_prefix>\fR \fI<archive_name>\fR [\fIoptions\fR]
+.SH DESCRIPTION
+.B hpack
+creates a sparse backup of a filesystem tree, compresses the original files using Zstandard compression,
+stores them as uncompressed members in a ZIP archive, and creates a SquashFS image.
+.PP
+The archive is written to \fIarchive_prefix\fR/\fIarchive_name\fR/ as archive.sqsh, archive.zip, and related metadata.
+When a temporary sparse tree is needed, it is removed automatically after the SquashFS image is created.
+.PP
+It preserves all metadata, special files, symlinks, devices, and timestamps.
+Outputs progress bars on terminal only, logs all other output (except progress bars)
+to an archive.log file.
+.SH OPTIONS
+.TP
+\fB-n\fR, \fB--dry-run\fR
+Scan \fIsource_dir\fR only and print a file size histogram to stdout.
+No archive is created. Archive arguments are optional and ignored.
+Works with \fB--min-size\fR to show how many files would be inlined vs stored in ZIP.
+.TP
+\fB--remote\fR
+Stage SquashFS and metadata locally, then upload to a remote \fIarchive_prefix\fR
+(\fBs3://\fR or \fBroot://\fR). Required when \fIarchive_prefix\fR is a remote URI.
+.TP
+\fB--zip-prefix=\fIRI\fR
+Store ZIP volumes under a separate prefix while SquashFS and metadata use
+\fIarchive_prefix\fR/\fIarchive_name\fR/. The prefix is saved in \fIarchive.json\fR.
+.TP
+\fB--authz=\fITOKEN\fR
+Append \fB?authz=\fITOKEN\fR to each \fBroot://\fR or \fBxrd://\fR URL when a remote
+ZIP volume is opened. If the URL already has a query string, \fB&authz=\fITOKEN\fR
+is used instead. The same token is sent on the XRootD stat, prepare, and
+existence checks for those paths.
+.TP
+\fB--min-size=\fIN\fR
+Store files of \fIN\fR bytes or larger in the ZIP archive (as sparse placeholders in
+SquashFS) and inline smaller files directly into SquashFS.
+.TP
+\fB--zip-pattern=\fIREGEX\fR
+Select the ZIP/SquashFS split by path instead of by size. Regular files whose
+relative path matches \fIREGEX\fR (ECMAScript syntax) are stored in the ZIP archive;
+all other files are inlined into SquashFS. This disables the \fB--min-size\fR
+threshold (\fImin_size_bytes\fR is recorded as 0). The pattern is saved in
+\fIarchive.json\fR as \fIzip_pattern\fR. Useful, for example, to keep a Restic
+repository's \fIdata/\fR packs in ZIP while inlining its metadata directories.
+This option applies to all backup sources: directory trees, package sources
+(\fBtar\fR/\fBrpm\fR) and S3 object mode. In S3 object mode, matching objects are
+stored in the ZIP archive and the rest are inlined into SquashFS; \fBhunpack\fR
+restores both from the ZIP store and from the SquashFS image.
+.TP
+\fB--capsule\fR
+Write Capsule layout (\fBnamespace.sqsh\fR, \fBmanifest.json\fR, \fBpayloads/\fR) instead of
+legacy \fBarchive.sqsh\fR / \fBarchive.json\fR / \fBarchive.zip\fR. Applies to all backup
+sources. See \fBcapsule\fR(1).
+.TP
+\fB--ref\fR \fI<prefix>\fR \fI<name>\fR
+Use reference archive for incremental backup.
+.TP
+\fB-d\fR, \fB--debug\fR
+Enable debug output
+.TP
+\fB-f\fR, \fB--force\fR
+Overwrite an existing archive directory
+.TP
+\fB-s\fR, \fB--silent\fR
+Suppress all output except errors
+.TP
+\fB-j\fR, \fB--json\fR
+Output statistics as JSON to stdout and archive.json
+.TP
+\fB--keep-sparse\fR
+Keep the temporary sparse tree after backup (debug)
+.TP
+\fB--exclude-suffix=\fISUFFIX\fR[\fB,\fI...\fR]
+Skip files whose names end with \fISUFFIX\fR. May be repeated; comma-separated values are allowed.
+.TP
+\fB--exclude-pattern=\fIREGEX\fR
+Skip files whose relative path matches \fIREGEX\fR (extended regex). May be repeated.
+.PP
+Directories that contain a \fB.nobackup\fR marker are not scanned and are omitted from the backup.
+.TP
+\fB-h\fR, \fB--help\fR
+Show help message
+.SH EXAMPLES
+.TP
+Create a new backup:
+.B hpack
+/home/user/data/ /backup/ myarchive
+.TP
+Create an incremental backup:
+.B hpack
+/home/user/data/ /backup/ myarchive --ref /backup/ previous
+.TP
+Inspect file size distribution before backup:
+.B hpack
+/home/user/data/ --dry-run --min-size=4096
+.TP
+Store only a Restic repo's data/ packs in ZIP, inline the rest:
+.B hpack
+/srv/restic/repo/ /backup/ myarchive --zip-pattern='^data/'
+.TP
+Back up a remote EOS tree via XRootD:
+.B hpack
+root://eos.example.org//eos/project/data/ /backup/ myarchive
+.SH AUTHOR
+CERN
+.SH "SEE ALSO"
+.BR hunpack (1),
+.BR hmount (1)

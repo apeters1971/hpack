@@ -1,0 +1,99 @@
+name: RPM
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: rpm-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rpm:
+    name: RPM (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: rockylinux:9
+      # This image ships no PATH. Docker inserts one for the first step, but
+      # after an action writes GITHUB_PATH the runner rebuilds PATH from the
+      # image config and can no longer find sh.
+      env:
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    steps:
+      - name: Install build tools
+        run: |
+          # gtest-devel is in CRB; xrootd-client-devel is in EPEL.
+          dnf install -y dnf-plugins-core epel-release git
+          dnf config-manager --set-enabled crb
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          dnf builddep -y rpm/cern-hpack.spec
+          dnf install -y rpm-build
+
+      - name: Test
+        run: |
+          # The checkout is owned by the Actions runner; this container runs
+          # as root. Git refuses that directory unless it is named safe.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          cmake -S . -B build -DBUILD_TESTING=ON -DBUILD_HCRYPTFS=OFF
+          cmake --build build -j"$(nproc)" --target \
+            capsule capsulefs rpack hpack hunpack hdup \
+            capsule_format_tests capsule_apps_tests hpack_tests
+          ctest --test-dir build --output-on-failure -R 'capsule_format_tests|capsule_apps_tests'
+          ./build/test/hpack_tests --gtest_filter='HpackTest.Capsule*'
+          bash scripts/test-capsule-smoke.sh
+
+      - name: Build RPM
+        run: cmake --build build --target rpm -j"$(nproc)"
+
+      - name: Collect RPMs
+        run: |
+          mkdir -p dist
+          cp -v rpmbuild/RPMS/*/*.rpm dist/
+          # The source RPM is identical on both architectures.
+          if [ "$(uname -m)" = "x86_64" ]; then
+            cp -v rpmbuild/SRPMS/*.src.rpm dist/
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cern-hpack-rpm-${{ matrix.arch }}
+          path: dist/*.rpm
+          if-no-files-found: error
+
+  release:
+    name: Attach RPMs to the release
+    needs: rpm
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cern-hpack-rpm-*
+          merge-multiple: true
+          path: rpms
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: rpms/*.rpm

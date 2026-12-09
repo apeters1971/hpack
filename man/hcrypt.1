@@ -1,0 +1,121 @@
+.TH HCRYPT 1 "March 2024" "Version 0.1.0" "User Commands"
+.SH NAME
+hcrypt \- manage encrypted filesystem images
+.SH SYNOPSIS
+.B hcrypt
+.I image
+.I archive-dir
+.I image-path
+.RI [ --zstd ]
+.RI [ --key-file\ <file> ]
+.RI [ --mount\ <dir> ]
+.br
+.B hcrypt
+.I mount
+.I image-path
+.I mount-point
+.RI [ --key-file\ <file> ]
+.br
+.B hcrypt
+.I umount
+.I image-path
+.I mount-point
+.SH DESCRIPTION
+.B hcrypt
+is a tool for managing encrypted filesystem images. It provides commands for creating,
+mounting, and unmounting LUKS-encrypted filesystem images.
+.SH COMMANDS
+.TP
+.B image
+Create a new encrypted image from a directory.
+.RS
+.TP
+.I archive-dir
+Directory to backup
+.TP
+.I image-path
+Path where the image will be created
+.TP
+.B --zstd
+Optional flag to compress the image with zstd
+.TP
+.B --key-file\ <file>
+Path to the LUKS key file (default: /etc/hcrypt.key)
+.TP
+.B --mount\ <dir>
+Optional directory to use as temporary mount point during image creation. If not specified, a temporary directory will be created in the current working directory.
+.RE
+.TP
+.B mount
+Mount an encrypted image.
+.RS
+.TP
+.I image-path
+Path to the encrypted image (or .zst compressed image)
+.TP
+.I mount-point
+Directory where the image will be mounted
+.TP
+.B --key-file\ <file>
+Path to the LUKS key file (default: /etc/hcrypt.key)
+.RE
+.TP
+.B umount
+Unmount an encrypted image.
+.RS
+.TP
+.I image-path
+Path to the encrypted image
+.TP
+.I mount-point
+Directory where the image is mounted
+.RE
+.SH FEATURES
+.TP
+.B Image Creation
+Creates a LUKS-encrypted filesystem image from a directory. The image can be optionally
+compressed with zstd.
+.TP
+.B Automatic Decompression
+When mounting an image, if a compressed version (.zst) exists, it will be automatically
+decompressed before mounting.
+.TP
+.B Cleanup
+When unmounting an image that was decompressed from a zstd archive, the decompressed
+file will be automatically removed.
+.SH REQUIREMENTS
+.TP
+.B cryptsetup
+Required for LUKS container operations
+.TP
+.B zstd
+Required for image compression/decompression
+.SH FILES
+.TP
+.I ~/.hcrypt_key
+Default location for the LUKS key file
+.SH EXAMPLES
+.TP
+Create an encrypted image:
+.B hcrypt image /path/to/data /path/to/image.img
+.TP
+Create and compress an encrypted image:
+.B hcrypt image /path/to/data /path/to/image.img --zstd
+.TP
+Mount an encrypted image:
+.B hcrypt mount /path/to/image.img /path/to/mount
+.TP
+Unmount an encrypted image:
+.B hcrypt umount /path/to/image.img /path/to/mount
+.SH SEE ALSO
+.BR cryptsetup (8),
+.BR zstd (1)
+.SH AUTHOR
+Written by CERN
+.SH BUGS
+Report bugs to: https://github.com/yourusername/cern-hpack/issues
+.SH COPYRIGHT
+Copyright \(co 2024 CERN
+License GPL-3.0-or-later: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law. 

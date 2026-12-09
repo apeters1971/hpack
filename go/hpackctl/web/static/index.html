@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>HPACK Controller</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="7" fill="#0033a0"/>
+        <path d="M8 22V10h3.2l4.8 7.4V10H19v12h-3.2L11 14.6V22H8z" fill="#fff"/>
+      </svg>
+      <div>
+        <div class="title">CERN HPACK</div>
+        <div class="subtitle">Backup controller</div>
+      </div>
+    </div>
+    <div class="top-status">
+      <span id="status-pill" class="pill idle">Idle</span>
+      <span id="config-path" class="muted"></span>
+    </div>
+    <div class="actions">
+      <button id="btn-enable" class="btn success">Enable</button>
+      <button id="btn-backup" class="btn primary">Backup Now</button>
+      <button id="btn-disable" class="btn danger">Disable</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="kpis" id="kpis"></section>
+
+    <section class="grid">
+      <article class="card">
+        <div class="card-head">
+          <h2>Sources</h2>
+          <button id="btn-add-source" class="btn ghost">Add path</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Source</th>
+                <th>Store</th>
+                <th>Full / incr</th>
+                <th>Last run</th>
+                <th>Next</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="sources-body"></tbody>
+          </table>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <h2>Live job</h2>
+          <span id="job-kind" class="muted"></span>
+        </div>
+        <div id="job-empty" class="empty">No backup running.</div>
+        <div id="job-active" class="hidden">
+          <div class="job-meta">
+            <strong id="job-source"></strong>
+            <span id="job-phase" class="muted"></span>
+          </div>
+          <div class="progress">
+            <div id="job-bar" class="progress-bar"></div>
+          </div>
+          <div class="job-stats">
+            <span id="job-percent">0%</span>
+            <span id="job-files"></span>
+            <span id="job-bytes"></span>
+          </div>
+          <pre id="job-log" class="log"></pre>
+        </div>
+      </article>
+    </section>
+
+    <section class="grid">
+      <article class="card">
+        <div class="card-head">
+          <h2>Backup size</h2>
+          <span class="muted">On-disk archive sizes</span>
+        </div>
+        <div id="histogram" class="histogram"></div>
+        <div id="histogram-empty" class="empty hidden">No local archives found yet.</div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <h2>Defaults</h2>
+        </div>
+        <form id="defaults-form" class="form">
+          <label>Archive store
+            <input name="archive_target" placeholder="/backup" required>
+          </label>
+          <div class="form-row">
+            <label>Full interval
+              <input name="full_backup_interval" placeholder="7d">
+            </label>
+            <label>Incremental interval
+              <input name="incremental_interval" placeholder="1d">
+            </label>
+          </div>
+          <div class="form-row">
+            <label>Parallelism
+              <input name="parallelism" type="number" min="1" max="64">
+            </label>
+            <label>hpack path
+              <input name="hpack_path" placeholder="/usr/bin/hpack">
+            </label>
+          </div>
+          <label>Log file
+            <input name="log_file" placeholder="/var/log/hpackd.log">
+          </label>
+          <div class="form-row">
+            <label>Remote prefix
+              <input name="archive_prefix" placeholder="root://… or s3://…">
+            </label>
+            <label>ZIP prefix
+              <input name="zip_prefix">
+            </label>
+          </div>
+          <button type="submit" class="btn primary">Save defaults</button>
+        </form>
+      </article>
+    </section>
+
+    <section class="grid">
+      <article class="card wide">
+        <div class="card-head">
+          <h2>Recent archives</h2>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Archive</th>
+                <th>Kind</th>
+                <th>Source</th>
+                <th>On disk</th>
+                <th>Uncompressed</th>
+                <th>Files</th>
+              </tr>
+            </thead>
+            <tbody id="archives-body"></tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Agent log</h2>
+        <span id="log-path" class="muted"></span>
+      </div>
+      <pre id="agent-log" class="log tall"></pre>
+    </section>
+  </main>
+
+  <dialog id="source-dialog">
+    <form id="source-form" method="dialog" class="form">
+      <h3 id="source-dialog-title">Add backup path</h3>
+      <input type="hidden" name="index" value="">
+      <label>Source path or pattern
+        <input name="source" placeholder="/data/project or /cern/home/" required>
+      </label>
+      <div class="form-row">
+        <label>Full interval
+          <input name="full_backup_interval" placeholder="7d">
+        </label>
+        <label>Incremental interval
+          <input name="incremental_interval" placeholder="1d">
+        </label>
+      </div>
+      <label>Archive store override
+        <input name="archive_target" placeholder="inherit default">
+      </label>
+      <div class="form-actions">
+        <button type="button" id="source-cancel" class="btn ghost">Cancel</button>
+        <button type="submit" class="btn primary">Save path</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/app.js"></script>
+</body>
+</html>

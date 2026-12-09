@@ -1,0 +1,43 @@
+.TH HMERGE 1 "June 2025" "CERN" "User Commands"
+.SH NAME
+hmerge \- Merge a full and incremental hpack backup into a new full backup
+.SH SYNOPSIS
+.B hmerge
+\fI<base_prefix>\fR \fI<base_name>\fR \fI<incr_prefix>\fR \fI<incr_name>\fR \fI<output_prefix>\fR \fI<output_name>\fR [\fIoptions\fR]
+.SH DESCRIPTION
+.B hmerge
+combines a full backup archive with an incremental backup archive to produce a
+new standalone full backup. File contents in the ZIP archive are copied without
+recompression, and the SquashFS images are merged by overlaying the incremental
+sparse tree onto the base image.
+.PP
+The output archive is written to \fIoutput_prefix\fR/\fIoutput_name\fR/
+(archive.sqsh, archive.zip, archive.sqlt, and archive.json).
+.SH OPTIONS
+.TP
+\fB--remote\fR
+Stage SquashFS and metadata locally and sync with remote \fIarchive_prefix\fR/\fIarchive_name\fR/
+(\fBs3://\fR or \fBroot://\fR). Required when any prefix is a remote URI.
+.TP
+\fB--zip-prefix=\fIRI\fR
+ZIP volume prefix for base, incremental, and output archives.
+.TP
+\fB--authz=\fITOKEN\fR
+Append \fB?authz=\fITOKEN\fR to each \fBroot://\fR or \fBxrd://\fR URL when a remote
+ZIP volume is opened (\fB&authz=\fITOKEN\fR when the URL already has a query string).
+.TP
+\fB-f\fR, \fB--force\fR
+Overwrite an existing output directory
+.TP
+\fB-h\fR, \fB--help\fR
+Show help message
+.SH EXAMPLES
+.TP
+Merge backups:
+.B hmerge
+/backup/ full /backup/ incr /backup/ merged -f
+.SH AUTHOR
+CERN
+.SH "SEE ALSO"
+.BR hpack (1),
+.BR hunpack (1)

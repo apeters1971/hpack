@@ -1,0 +1,13 @@
+[Unit]
+Description=HPACK backup agent
+Documentation=man:hpackd(1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/hpackd -c /etc/hpackd.conf
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

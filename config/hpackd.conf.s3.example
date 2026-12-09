@@ -1,0 +1,19 @@
+{
+  "log_file": "/var/log/hpackd.log",
+  "parallelism": 2,
+  "hpack_path": "/usr/bin/hpack",
+  "full_backup_interval": "7d",
+  "incremental_interval": "1d",
+  "defaults": {
+    "remote": true,
+    "storage_backend": "s3"
+  },
+  "paths": [
+    {
+      "source": "/cern/home/f/foo",
+      "archive_prefix": "s3://my-bucket/backups/cern/home/f/foo/",
+      "remote": true,
+      "storage_backend": "s3"
+    }
+  ]
+}

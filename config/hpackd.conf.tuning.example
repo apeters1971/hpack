@@ -1,0 +1,15 @@
+{
+  "log_file": "/var/log/hpackd.log",
+  "parallelism": 2,
+  "archive_target": "/backup",
+  "full_backup_interval": "7d",
+  "incremental_interval": "1d",
+  "paths": [
+    {
+      "source": "/cern/home/f/foo",
+      "volume_size": "4G",
+      "min_size": 1048576,
+      "zstd_level": 6
+    }
+  ]
+}

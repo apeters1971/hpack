@@ -1,0 +1,11 @@
+[Unit]
+Description=Run HPACK backup agent periodically
+Documentation=man:hpackd(1)
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=hpackd.service
+
+[Install]
+WantedBy=timers.target

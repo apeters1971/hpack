@@ -1,0 +1,160 @@
+stages:
+  - test
+  - build
+  - publish
+
+#-------------------------------------------------------------------------------
+# Capsule / unit tests (Linux)
+#-------------------------------------------------------------------------------
+
+.test-template: &test-template_definition
+  stage: test
+  variables:
+    PKG_MGR: dnf
+  script:
+    # gtest-devel lives in CRB on EL9 (disabled by default); EPEL alone is not enough.
+    # patch: CMake applies cmake/patches/minizip-ng-mz_zip_set_comment.patch at configure time
+    - ${PKG_MGR} install -y epel-release dnf-plugins-core cmake git patch
+    - ${PKG_MGR} config-manager --set-enabled crb
+    - ${PKG_MGR} builddep -y rpm/cern-hpack.spec
+    - git submodule update --init --recursive
+    - mkdir -pv build && cd build
+    - cmake .. -DBUILD_TESTING=ON -DBUILD_HCRYPTFS=OFF
+    - make -j$(nproc) capsule capsulefs rpack hpack hunpack hdup
+    - make -j$(nproc) capsule_format_tests capsule_apps_tests hpack_tests
+    - ctest --output-on-failure -R 'capsule_format_tests|capsule_apps_tests'
+    - ./test/hpack_tests --gtest_filter='HpackTest.Capsule*'
+    - cd ..
+    - bash scripts/test-capsule-smoke.sh
+
+test-el9:
+  image: gitlab-registry.cern.ch/linuxsupport/alma9-base
+  extends: .test-template
+
+test-el9-arm:
+  image: gitlab-registry.cern.ch/linuxsupport/alma9-base
+  extends: .test-template
+  tags:
+    - k8s-arm
+
+#-------------------------------------------------------------------------------
+# Build rpms
+#-------------------------------------------------------------------------------
+
+.build-template: &build-template_definiton
+  stage: build
+  variables:
+    PKG_MGR: dnf
+  script:
+    - ${PKG_MGR} install -y rpmdevtools sudo tar yum-utils
+    - |
+      if [[ ${PKG_MGR} == "yum" ]]; then
+        ${PKG_MGR} install -y gnupg2 rpm-sign cmake git
+        ${PKG_MGR}-builddep -y rpm/cern-hpack.spec
+      else
+        ${PKG_MGR} install -y dnf-plugins-core gnupg2 rpm-sign cmake git
+        ${PKG_MGR} builddep -y rpm/cern-hpack.spec
+      fi
+    - git submodule update --init --recursive
+    - rpmdev-setuptree
+    - mkdir -pv build; cd build;
+    - cmake ../ -DBUILD_TESTS=OFF  
+    - make srpm
+    - make rpm
+    - cd ../
+    - gpg --batch --import $STCI_REPO_KEY; printf "" |
+      setsid rpmsign --define='%_gpg_name stci@cern.ch' --define='%_signature gpg' --addsign rpmbuild/RPMS/*/*.rpm
+    - mkdir ${CI_JOB_NAME}
+    - cp -rv rpmbuild/*RPMS/ ${CI_JOB_NAME}
+  artifacts:
+    when: always
+    expire_in: 7 days
+    paths:
+      - ${CI_JOB_NAME}
+
+el-9:
+  image: gitlab-registry.cern.ch/linuxsupport/alma9-base
+  before_script:
+    - ${PKG_MGR} install -y epel-release
+  extends: .build-template
+
+el-9-arm:
+  image: gitlab-registry.cern.ch/linuxsupport/alma9-base
+  before_script:
+    - ${PKG_MGR} install -y epel-release
+  extends: .build-template
+  tags:
+    - k8s-arm
+
+
+el-9-asan:
+  image: gitlab-registry.cern.ch/linuxsupport/alma9-base
+  variables:
+    RPMBUILD_OPT: "--with asan"
+  before_script:
+    - ${PKG_MGR} install -y epel-release libasan
+  extends: .build-template
+
+
+el-9-tsan:
+  image: gitlab-registry.cern.ch/linuxsupport/alma9-base
+  variables:
+    RPMBUILD_OPT: "--with tsan"
+  before_script:
+    - ${PKG_MGR} install -y epel-release libtsan
+  extends: .build-template
+
+
+fc-40:
+  image: registry.fedoraproject.org/fedora:40
+  extends: .build-template
+  allow_failure: true
+
+
+
+#-------------------------------------------------------------------------------
+# Publish in Koji
+#-------------------------------------------------------------------------------
+
+.publish_koji_template: &publish_koji_template_definition
+  stage: publish
+  image: gitlab-registry.cern.ch/linuxsupport/rpmci/kojicli
+  variables:
+    KOJI_SCRATCH: "--scratch --skip-tag"
+  script:
+    - yum install --nogpg -y sssd-client
+    - kinit stci@CERN.CH -k -t /stci.krb5/stci.keytab
+#    - koji add-pkg --owner=stci cernhome9al-testing cern-hpack
+#    - koji add-pkg --owner=stci cernhome8al-testing cern-hpack
+    - koji build --wait ${KOJI_SCRATCH} ${TARGET} ${BUILD_NAME}/SRPMS/*.src.rpm
+  tags:
+    - docker_node
+    - publish
+  when: manual
+
+
+publish_koji_el9:
+  <<: *publish_koji_template_definition
+  variables:
+    TARGET: "cernhome9al"
+    BUILD_NAME: "el-9"
+  needs:
+    - job: el-9
+
+
+#publish_koji_rh-8:
+#  <<: *publish_koji_template_definition
+#  variables:
+#    TARGET: "cernhome8el"
+#    BUILD_NAME: "el-8"
+#  needs:
+#    - job: el-8
+
+
+#publish_koji_rh-9:
+#  <<: *publish_koji_template_definition
+#  variables:
+#    TARGET: "cernhome9el"
+#    BUILD_NAME: "el-9"
+#  needs:
+#    - job: el-9

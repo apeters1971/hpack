@@ -1,0 +1,13 @@
+[submodule "gocryptfs"]
+	path = gocryptfs
+	url = https://github.com/rfjakob/gocryptfs.git
+[submodule "third_party/cpp-httplib"]
+	path = third_party/cpp-httplib
+	url = https://github.com/yhirose/cpp-httplib.git
+[submodule "third_party/squashfs-tools-ng"]
+	path = third_party/squashfs-tools-ng
+	url = https://github.com/AgentD/squashfs-tools-ng.git
+[submodule "third_party/minizip-ng"]
+	path = third_party/minizip-ng
+	url = https://github.com/zlib-ng/minizip-ng.git
+	branch = develop
