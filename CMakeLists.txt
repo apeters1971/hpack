@@ -720,9 +720,9 @@ add_custom_target(dist
 add_custom_target(rpm
     COMMAND mkdir -p ${CMAKE_CURRENT_SOURCE_DIR}/rpmbuild/SOURCES
     COMMAND mv ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}-${PROJECT_VERSION}.tar.gz ${CMAKE_CURRENT_SOURCE_DIR}/rpmbuild/SOURCES/
-    COMMAND rpmbuild -bb --define "_topdir ${CMAKE_CURRENT_SOURCE_DIR}/rpmbuild" ${CMAKE_CURRENT_SOURCE_DIR}/rpm/cern-hpack.spec
+    COMMAND rpmbuild -ba --define "_topdir ${CMAKE_CURRENT_SOURCE_DIR}/rpmbuild" ${CMAKE_CURRENT_SOURCE_DIR}/rpm/cern-hpack.spec
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    COMMENT "Building binary RPM package"
+    COMMENT "Building binary and source RPM packages"
     DEPENDS dist
 )
 
