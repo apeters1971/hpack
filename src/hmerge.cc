@@ -151,7 +151,9 @@ static std::vector<std::string> load_deleted_paths(const fs::path& deleted_file)
 
 static bool extract_squashfs(const fs::path& sqsh_file, const fs::path& target_dir) {
     sqfs_patch_superblock_for_classic_unsquashfs(sqsh_file.c_str());
-    std::string cmd = "unsquashfs -d '" + target_dir.string() + "' '" + sqsh_file.string() + "' > /dev/null 2>&1";
+    // Leave unsquashfs output intact. A non-zero status with the message
+    // discarded is what hid "File exists" when the destination was pre-created.
+    std::string cmd = "unsquashfs -d '" + target_dir.string() + "' '" + sqsh_file.string() + "'";
     return std::system(cmd.c_str()) == 0;
 }
 
@@ -401,7 +403,10 @@ int main(int argc, char** argv) {
 
     std::error_code ec;
     fs::remove_all(temp_root, ec);
-    fs::create_directories(merged_sparse);
+    // unsquashfs -d mkdir's its destination and exits 1 if that path already
+    // exists ("File exists"). Create the parent only; sparse and overlay are
+    // created by unsquashfs.
+    fs::create_directories(temp_root);
     fs::create_directories(remote_cache);
     if (output_remote) {
         fs::create_directories(output_work);
@@ -429,7 +434,6 @@ int main(int argc, char** argv) {
 
         std::cout << "Extracting incremental squashfs overlay...\n";
         step_start = std::chrono::steady_clock::now();
-        fs::create_directories(incr_overlay);
         if (!extract_squashfs(fetch_sqsh_local(incr_loc, remote_cache), incr_overlay)) {
             throw std::runtime_error("unsquashfs failed for incremental archive");
         }

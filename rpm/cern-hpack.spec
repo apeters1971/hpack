@@ -1,5 +1,5 @@
 Name:           cern-hpack
-Version:        2.0.1
+Version:        2.0.2
 Release:        1%{?dist}
 Summary:        CERN Home Directory Backup Tool
 
@@ -156,6 +156,9 @@ cd build
 %{_libdir}/libziptool.a
 
 %changelog
+* Mon Dec 14 2026 CERN Build System <build@cern.ch> - 2.0.2-1
+- Leave the squashfs extract directory for unsquashfs to create, so hmerge and incremental restore no longer fail when it already exists
+
 * Wed Dec 09 2026 CERN Build System <build@cern.ch> - 2.0.1-1
 - Add --authz so remote root:// and xrd:// ZIP opens can send an authorization token
 

@@ -933,7 +933,8 @@ int main(int argc, char* argv[]) {
                 temp_overlay_dir = fs::temp_directory_path() /
                     ("hunpack_overlay_" +
                      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-                fs::create_directories(temp_overlay_dir);
+                // Do not create temp_overlay_dir. unsquashfs -d exits 1 when
+                // the destination already exists.
 
                 std::cout << "Extracting incremental squashfs overlay...\n";
                 auto incr_start = std::chrono::steady_clock::now();
