@@ -109,8 +109,12 @@ static int32_t s3_is_open(void* stream) {
 
 static int32_t s3_read(void* stream, void* buf, int32_t size) {
     auto* ss = static_cast<s3_stream*>(stream);
-    if (!ss->is_open || size <= 0) {
+    if (!ss->is_open || size < 0) {
         return s3_set_error(ss, MZ_READ_ERROR);
+    }
+    // minizip asks for a zero-length read after a raw entry is exhausted.
+    if (size == 0) {
+        return 0;
     }
 
     if (ss->temp_file) {

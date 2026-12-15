@@ -1,5 +1,5 @@
 Name:           cern-hpack
-Version:        2.0.3
+Version:        2.0.4
 Release:        1%{?dist}
 Summary:        CERN Home Directory Backup Tool
 
@@ -156,6 +156,9 @@ cd build
 %{_libdir}/libziptool.a
 
 %changelog
+* Tue Dec 15 2026 CERN Build System <build@cern.ch> - 2.0.4-1
+- Treat a zero-length remote ZIP read as end-of-entry so hmerge can copy entries
+
 * Tue Dec 15 2026 CERN Build System <build@cern.ch> - 2.0.3-1
 - Fix ZIP merge of large entries by writing the final local-header size up front
 

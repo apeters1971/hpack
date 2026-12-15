@@ -224,8 +224,13 @@ static int32_t xrdcl_is_open(void* stream) {
 
 static int32_t xrdcl_read(void* stream, void* buf, int32_t size) {
     auto* xs = static_cast<xrdcl_stream*>(stream);
-    if (!xs->is_open || size <= 0) {
+    if (!xs->is_open || size < 0) {
         return xrdcl_set_error(xs, MZ_READ_ERROR);
+    }
+    // minizip asks for a zero-length read after a raw entry is exhausted.
+    // That is end-of-entry, not a failure.
+    if (size == 0) {
+        return 0;
     }
 
     auto* out = static_cast<char*>(buf);

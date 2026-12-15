@@ -228,8 +228,12 @@ static int32_t http_is_open(void* stream) {
 
 static int32_t http_read(void* stream, void* buf, int32_t size) {
     auto* hs = static_cast<http_stream*>(stream);
-    if (!hs->is_open || size <= 0) {
+    if (!hs->is_open || size < 0) {
         return http_set_error(hs, MZ_READ_ERROR);
+    }
+    // minizip asks for a zero-length read after a raw entry is exhausted.
+    if (size == 0) {
+        return 0;
     }
     if (hs->position >= hs->size) {
         return 0;
