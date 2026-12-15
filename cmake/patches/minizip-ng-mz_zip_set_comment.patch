@@ -11,3 +11,30 @@ index 854f9bb..6a72a4a 100644
      return MZ_OK;
  }
  
+@@ -2027,8 +2027,13 @@ int32_t mz_zip_entry_write_open(void *handle, const mz_zip_file *file_info, int1
+ #endif
+     }
+ 
+-    zip->file_info.crc = 0;
+-    zip->file_info.compressed_size = 0;
++    /* Raw entries already carry the final crc and compressed size. Clearing
++       them forces a backward seek to patch the local header after the payload
++       is written, which fails once that payload has been flushed. */
++    if (!raw) {
++        zip->file_info.crc = 0;
++        zip->file_info.compressed_size = 0;
++    }
+ 
+     if ((compress_level == 0) || (is_dir))
+         zip->file_info.compression_method = MZ_COMPRESS_METHOD_STORE;
+@@ -2205,8 +2209,8 @@ int32_t mz_zip_entry_write_close(void *handle, uint32_t crc32, int64_t compresse
+         err = mz_zip_entry_write_header(zip->cd_mem_stream, 0, &zip->file_info);
+ 
+     /* Update local header with crc32 and sizes */
+-    if ((err == MZ_OK) && ((zip->file_info.flag & MZ_ZIP_FLAG_DATA_DESCRIPTOR) == 0) &&
+-        ((zip->file_info.flag & MZ_ZIP_FLAG_MASK_LOCAL_INFO) == 0)) {
++    if ((err == MZ_OK) && !zip->entry_raw && ((zip->file_info.flag & MZ_ZIP_FLAG_DATA_DESCRIPTOR) == 0) &&
++        ((zip->file_info.flag & MZ_ZIP_FLAG_MASK_LOCAL_INFO) == 0)) {
+         /* Save the disk number and position we are to seek back after updating local header */
+         int64_t end_pos = mz_stream_tell(zip->stream);
+         mz_stream_get_prop_int64(zip->stream, MZ_STREAM_PROP_DISK_NUMBER, &end_disk_number);

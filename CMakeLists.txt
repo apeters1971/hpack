@@ -12,7 +12,7 @@ set_property(GLOBAL PROPERTY CTEST_PARALLEL_JOBS 1)
 # Set version information
 set(PROJECT_VERSION_MAJOR 2)
 set(PROJECT_VERSION_MINOR 0)
-set(PROJECT_VERSION_PATCH 2)
+set(PROJECT_VERSION_PATCH 3)
 set(PROJECT_VERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}")
 
 # Add cmake modules path
@@ -137,7 +137,7 @@ if(BUILD_MINIZIP_NG AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/minizip-
     set(_minizip_patch "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/minizip-ng-mz_zip_set_comment.patch")
     if(EXISTS "${_minizip_patch}")
         file(READ "${CMAKE_CURRENT_SOURCE_DIR}/third_party/minizip-ng/mz_zip.c" _minizip_mz_zip_c)
-        if(NOT _minizip_mz_zip_c MATCHES "memcpy\\(zip->comment, comment")
+        if(NOT _minizip_mz_zip_c MATCHES "Raw entries already carry the final crc")
             find_program(PATCH_EXECUTABLE patch REQUIRED)
             execute_process(
                 COMMAND ${PATCH_EXECUTABLE} -p1 -N -r -

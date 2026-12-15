@@ -26,6 +26,27 @@ struct ZipEntryRef {
     std::string name;
 };
 
+const char* mz_copy_error(int32_t err) {
+    switch (err) {
+    case MZ_SEEK_ERROR:
+        return "seek error";
+    case MZ_WRITE_ERROR:
+        return "write error";
+    case MZ_READ_ERROR:
+        return "read error";
+    case MZ_CRC_ERROR:
+        return "crc error";
+    case MZ_FORMAT_ERROR:
+        return "format error";
+    case MZ_SUPPORT_ERROR:
+        return "unsupported compression";
+    case MZ_PARAM_ERROR:
+        return "invalid parameter";
+    default:
+        return "minizip error";
+    }
+}
+
 bool is_deleted(const std::string& path, const std::vector<std::string>& deleted_paths) {
     for (const auto& deleted : deleted_paths) {
         if (deleted.empty()) {
@@ -96,20 +117,15 @@ bool copy_indexed_entries(std::vector<MergeSource>& sources,
                 continue;
             }
 
-            if (mz_zip_reader_entry_open(source.reader) != MZ_OK) {
-                std::cerr << "Failed to open ZIP entry: " << name << "\n";
+            // copy_from_reader opens the source entry itself, in raw mode.
+            const int32_t copy_err = mz_zip_writer_copy_from_reader(writer, source.reader);
+            if (copy_err != MZ_OK) {
+                std::cerr << "Failed to copy ZIP entry: " << name << " (" << mz_copy_error(copy_err)
+                          << ", " << copy_err << ")\n";
                 mz_zip_writer_close(writer);
                 return false;
             }
 
-            if (mz_zip_writer_copy_from_reader(writer, source.reader) != MZ_OK) {
-                mz_zip_reader_entry_close(source.reader);
-                std::cerr << "Failed to copy ZIP entry: " << name << "\n";
-                mz_zip_writer_close(writer);
-                return false;
-            }
-
-            mz_zip_reader_entry_close(source.reader);
             pending.erase(name);
             ++copied;
             bytes_copied += static_cast<uint64_t>(info->uncompressed_size);
