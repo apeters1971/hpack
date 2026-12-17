@@ -1,5 +1,5 @@
 Name:           cern-hpack
-Version:        2.0.4
+Version:        2.0.5
 Release:        1%{?dist}
 Summary:        CERN Home Directory Backup Tool
 
@@ -156,6 +156,9 @@ cd build
 %{_libdir}/libziptool.a
 
 %changelog
+* Thu Dec 17 2026 CERN Build System <build@cern.ch> - 2.0.5-1
+- Accept an empty archive.zip in hmerge and deduplication when every file is in SquashFS
+
 * Tue Dec 15 2026 CERN Build System <build@cern.ch> - 2.0.4-1
 - Treat a zero-length remote ZIP read as end-of-entry so hmerge can copy entries
 

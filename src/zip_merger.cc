@@ -47,6 +47,13 @@ const char* mz_copy_error(int32_t err) {
     }
 }
 
+// A 22-byte archive.zip is a valid ZIP with no entries. hpack writes that when
+// every file was stored in the SquashFS image. minizip reports end-of-list
+// because there is no first entry; that is an empty source, not a bad archive.
+bool zip_has_readable_catalog(int32_t err) {
+    return err == MZ_OK || err == MZ_END_OF_LIST;
+}
+
 bool is_deleted(const std::string& path, const std::vector<std::string>& deleted_paths) {
     for (const auto& deleted : deleted_paths) {
         if (deleted.empty()) {
@@ -166,7 +173,7 @@ bool merge_zip_paths(const std::vector<std::string>& source_zips,
         }
 
         if (mz_zip_reader_open(source.reader, source.stream.handle()) != MZ_OK ||
-            mz_zip_reader_unzip_cd(source.reader) != MZ_OK) {
+            !zip_has_readable_catalog(mz_zip_reader_unzip_cd(source.reader))) {
             std::cerr << "Failed to read ZIP archive: " << path << "\n";
             mz_zip_reader_delete(&source.reader);
             return false;
@@ -262,7 +269,7 @@ bool deduplicate_zip_paths(const std::vector<std::string>& source_zips,
         }
 
         if (mz_zip_reader_open(source.reader, source.stream.handle()) != MZ_OK ||
-            mz_zip_reader_unzip_cd(source.reader) != MZ_OK) {
+            !zip_has_readable_catalog(mz_zip_reader_unzip_cd(source.reader))) {
             std::cerr << "Failed to read ZIP archive: " << path << "\n";
             mz_zip_reader_delete(&source.reader);
             return false;
